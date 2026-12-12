@@ -1633,9 +1633,13 @@ final class EditorModel: ObservableObject {
             importCount -= 1
             var imported: [MediaAsset] = []
             var failed: [String] = []
+            var returned = Set<UUID>()
             for path in files {
                 defer { importCount -= 1 }
                 if let existing = project.assets.first(where: { $0.path == path }) {
+                    // Already in the library: if it went missing (or its file was replaced) and the file is
+                    // there now, it's opened again.
+                    returned.insert(existing.id)
                     imported.append(existing)
                     continue
                 }
@@ -1653,6 +1657,10 @@ final class EditorModel: ObservableObject {
                     unreadable.insert(path)
                     failed.append(URL(fileURLWithPath: path).lastPathComponent)
                 }
+            }
+            if !returned.isEmpty {
+                await reopenReturned(returned)
+                imported = imported.map { a in project.asset(a.id) ?? a }
             }
             for f in linked { importingFolders.remove(f.id) }
             let before = project.folders
@@ -3296,6 +3304,12 @@ final class EditorModel: ObservableObject {
     /// re-exported from another app). Run when Editroom comes back to the front. A file still being
     /// written (its size or date still moving) is waited on, and looked at again a little later.
     func reloadChangedMedia() {
+        // Missing files put back while Editroom was in the background come back too.
+        if project.assets.contains(where: { a in
+            media.looksOffline(a) && MediaStore.FileStamp(a.path).map { reopenTried[a.id] != $0 } == true
+        }) {
+            Task { await reopenReturned() }
+        }
         guard !checkingDisk, !media.changedOnDisk(project.assets).isEmpty else { return }
         checkingDisk = true
         Task {
@@ -3310,6 +3324,30 @@ final class EditorModel: ObservableObject {
                 if settled.count == changed.count { return }
             }
         }
+    }
+
+    /// Missing items' files as they were when last tried, so an unreadable one isn't tried over and over.
+    private var reopenTried: [UUID: MediaStore.FileStamp] = [:]
+
+    /// Items whose files are back at the same place (put back after being deleted or moved away): opened
+    /// again, and their clips show them. With ids (imported again), those that are missing or whose file
+    /// isn't the one that was opened (deleted and put back while open); with nil, every missing one.
+    func reopenReturned(_ ids: Set<UUID>? = nil) async {
+        let back = Set(project.assets.filter { a in
+            guard (ids?.contains(a.id) ?? true), let stamp = MediaStore.FileStamp(a.path) else { return false }
+            guard media.isOffline(a) || (ids != nil && !media.changedOnDisk([a]).isEmpty) else { return false }
+            // Looked for on its own (coming back to Editroom): a file that couldn't be opened isn't tried
+            // again until it changes.
+            if ids == nil, reopenTried[a.id] == stamp { return false }
+            reopenTried[a.id] = stamp
+            return true
+        }.map(\.id))
+        guard !back.isEmpty else { return }
+        await reloadMedia(back)
+        for i in project.assets.indices where back.contains(project.assets[i].id) && !media.isOffline(project.assets[i]) {
+            project.assets[i].bookmark = Bookmark.make(project.assets[i].path)
+        }
+        setNeedsRebuild()
     }
 
     /// Opens library items' files again as they are on disk now (Reload from Disk). Clips keep their

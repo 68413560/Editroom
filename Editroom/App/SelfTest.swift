@@ -2790,6 +2790,35 @@ enum SelfTest {
             log("MCP TOOLS \(good ? "OK" : "FAIL") \(detail)")
             ok = ok && good
         }
+        // remove_range: a stretch taken out of every track at once (video, its sound and a title above),
+        // everything after moving up together; one undo step.
+        do {
+            let m = EditorModel()
+            var p = Project()
+            p.assets = project.assets.filter { $0.kind == .video }
+            m.load(p, url: nil)
+            var good = false
+            var detail = "no video with sound of 4s or more"
+            if let asset = p.assets.first(where: { $0.hasAudio && $0.duration >= 4 }) {
+                _ = try? await MCPTools.call("add_clip", ["asset_id": asset.id.uuidString, "duration": 4.0], model: m, client: nil)
+                _ = try? await MCPTools.call("add_title", ["text": "Hi", "start": 0.0, "duration": 4.0], model: m, client: nil)
+                let before = m.project
+                var refused = false
+                do { _ = try await MCPTools.call("remove_range", ["start": 2.0, "end": 1.0], model: m, client: nil) } catch { refused = true }
+                _ = try? await MCPTools.call("remove_range", ["start": 1.0, "end": 2.0], model: m, client: nil)
+                let q = m.project
+                let tracks = Set(q.clips.map(\.trackID))
+                let ends = tracks.map { t in q.clips.filter { $0.trackID == t }.map(\.end).max() ?? 0 }
+                let lengths = tracks.map { t in q.clips.filter { $0.trackID == t }.reduce(0) { $0 + $1.duration } }
+                let shapeOK = tracks.count == 3 && ends.allSatisfy { abs($0 - 3) < 0.02 } && lengths.allSatisfy { abs($0 - 3) < 0.02 }
+                m.undo()
+                let undoOK = m.project == before
+                good = shapeOK && undoOK && refused
+                detail = "tracks=\(tracks.count) ends=\(ends.sorted()) lengths=\(lengths.sorted()) undo=\(undoOK) refusedBackwards=\(refused)"
+            }
+            log("MCP REMOVE RANGE \(good ? "OK" : "FAIL") \(detail)")
+            ok = ok && good
+        }
         // The newer MCP tools: markers and in/out, reframing, title style, solids, freeze, reverse, detach,
         // duplicate, track switches, search and export; each change one undo step; export refused in Magic.
         do {
@@ -3104,6 +3133,86 @@ enum SelfTest {
                 detail = error.localizedDescription
             }
             log("AGENT CONNECT \(good ? "OK" : "FAIL") \(detail)")
+            ok = ok && good
+        }
+        // The window busy (its thread held longer than the server waits): an agent's hello is still answered
+        // in a few seconds, and a tool call is answered as busy instead of hanging.
+        do {
+            MCPServer.shared.start()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            var good = false
+            var detail = "not listening"
+            if let endpoint = MCPServer.shared.localEndpoint, let url = URL(string: endpoint + "?draft=selftest-busy") {
+                func post(_ body: String) -> Task<(String, Double), Never> {
+                    Task.detached {
+                        var req = URLRequest(url: url)
+                        req.httpMethod = "POST"
+                        req.httpBody = Data(body.utf8)
+                        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        req.timeoutInterval = 60
+                        let t0 = Date()
+                        let data = try? await URLSession.shared.data(for: req).0
+                        return (data.flatMap { String(data: $0, encoding: .utf8) } ?? "", Date().timeIntervalSince(t0))
+                    }
+                }
+                let hello = post(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
+                let tool = post(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_project","arguments":{}}}"#)
+                Thread.sleep(forTimeInterval: MCPServer.toolWait + 2)
+                let (h, hTime) = await hello.value
+                let (t, tTime) = await tool.value
+                let helloOK = h.contains("\"editroom\"") && hTime < MCPServer.handshakeWait + 2
+                let toolOK = t.contains("busy") && tTime < MCPServer.toolWait + 2
+                good = helloOK && toolOK
+                detail = String(format: "hello=%@ (%.1fs) tool=%@ (%.1fs)", helloOK.description, hTime, toolOK.description, tTime)
+            }
+            log("MCP BUSY \(good ? "OK" : "FAIL") \(detail)")
+            ok = ok && good
+        }
+        // Imported again after its file went missing and was put back: the same item, opened again from the
+        // file now there (also when deleted and put back while open).
+        do {
+            let fm = FileManager.default
+            let dir = outDir.appendingPathComponent("returned-test")
+            try? fm.removeItem(at: dir)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("shot.mp4")
+            let source = mediaDir.appendingPathComponent("a_clip.mp4")
+            var good = false
+            var detail = "needs a_clip.mp4 in the media folder"
+            if (try? fm.copyItem(at: source, to: file)) != nil {
+                func importAgain(_ m: EditorModel) async -> [MediaAsset] {
+                    await withCheckedContinuation { c in m.importFiles([file], offerMatch: false) { c.resume(returning: $0) } }
+                }
+                // Deleted and put back while open.
+                let m = EditorModel()
+                m.load(Project(), url: nil)
+                let first = await importAgain(m)
+                try? fm.removeItem(at: file)
+                try? fm.copyItem(at: source, to: file)
+                let changed = first.first.map { !m.media.changedOnDisk([$0]).isEmpty } ?? false
+                let again = await importAgain(m)
+                let whileOpenOK = first.count == 1 && again.first?.id == first.first?.id && changed
+                    && again.first.map { m.media.changedOnDisk([$0]).isEmpty && !m.media.isOffline($0) } == true
+                    && m.project.assets.count == 1
+                // Missing when the project opened, then put back.
+                var saved = m.project
+                saved.clips = []
+                try? fm.removeItem(at: file)
+                let m2 = EditorModel()
+                m2.load(saved, url: nil)
+                for _ in 0..<50 where !(m2.project.assets.first.map { m2.media.looksOffline($0) } ?? false) {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                let wasOffline = m2.project.assets.first.map { m2.media.isOffline($0) } ?? false
+                try? fm.copyItem(at: source, to: file)
+                let back = await importAgain(m2)
+                let missingOK = wasOffline && back.first?.id == first.first?.id
+                    && back.first.map { !m2.media.isOffline($0) } == true && m2.project.assets.count == 1
+                good = whileOpenOK && missingOK
+                detail = "whileOpen=\(whileOpenOK) (replacedSeen=\(changed)) missing=\(missingOK) (wasOffline=\(wasOffline))"
+            }
+            try? fm.removeItem(at: dir)
+            log("REIMPORT RETURNED \(good ? "OK" : "FAIL") \(detail)")
             ok = ok && good
         }
         // Downloading music for an agent: audio is kept (with its source noted), anything else refused.

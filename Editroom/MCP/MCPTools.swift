@@ -119,7 +119,10 @@ enum MCPTools {
                                                                      "text": ["type": "string", "description": "What it should say."]],
                                      "required": ["at", "text"]]]]),
             tool("split_clip", "Split clip", "Cuts a clip (and its linked clip) in two with the blade. Returns the new right-hand pieces.", ["clip_id": str("A clip's id."), "at": num("Timeline time inside the clip.")], required: ["clip_id", "at"]),
-            tool("delete_clips", "Delete clips", "Deletes clips and anything linked to them.", ["clip_ids": ["type": "array", "items": ["type": "string"]], "ripple": ["type": "boolean", "description": "Close the gap left behind (default false)."]], required: ["clip_ids"]),
+            tool("delete_clips", "Delete clips", "Deletes clips and anything linked to them. With ripple, the gap closes on those clips' own tracks only; to take a stretch out of the whole film, on every track at once, use remove_range.", ["clip_ids": ["type": "array", "items": ["type": "string"]], "ripple": ["type": "boolean", "description": "Close the gap left behind on the clips' own tracks (default false)."]], required: ["clip_ids"]),
+            tool("remove_range", "Remove a stretch of time", "Takes the time from start to end out of the sequence and closes the gap on every track (or only the tracks given), so everything after it moves up together and stays in sync, as Ripple Trim does. Clips crossing start or end are cut there. Locked tracks are left alone.",
+                 ["start": num("Where the stretch starts, in seconds."), "end": num("Where it ends."),
+                  "tracks": ["type": "array", "items": ["type": "string"], "description": "Only these tracks (V1, A1…). Default: every track."]], required: ["start", "end"]),
             tool("set_grade", "Color", "The Color effect (look, exposure, contrast, saturation, temperature, wheels) for video and photo clips; titles and solids have their own color. Leave out what shouldn't change.",
                  ["clip_ids": ["type": "array", "items": ["type": "string"]], "look": str("A look from list_looks, a .cube file path, or \"none\"."),
                   "look_intensity": num("0...1."), "exposure": num("Stops, -2...2."), "contrast": num("-50...50."), "saturation": num("-100...100."),
@@ -467,6 +470,19 @@ enum MCPTools {
             guard !all.isEmpty else { throw MCPToolError("Nothing to delete (locked tracks?).") }
             try await perform([.remove(all, ripple: args["ripple"] as? Bool ?? false)], model, who, draft)
             return text("Deleted \(all.count) clip\(all.count == 1 ? "" : "s").")
+
+        case "remove_range":
+            let a = p.snapFrame(try numArg(args, "start")), b = p.snapFrame(try numArg(args, "end"))
+            guard a >= 0, b > a + 0.5 / p.fps else { throw MCPToolError("end has to be after start (and start 0 or more).") }
+            let tracks: Set<UUID>
+            if let names = args["tracks"] as? [String], !names.isEmpty {
+                tracks = Set(try names.map { try trackArg($0, p, kind: $0.uppercased().hasPrefix("A") ? .audio : .video) })
+            } else {
+                tracks = Set((p.videoTracks + p.audioTracks).filter { !$0.locked }.map(\.id))
+            }
+            guard !tracks.isEmpty else { throw MCPToolError("Every track is locked.") }
+            try await perform([.change(nil, "Ripple Delete") { $0.rippleRemove(from: a, to: b, tracks: tracks) }], model, who, draft)
+            return text("Took \(round3(b - a))s out (\(round3(a))–\(round3(b))s) on \(tracks.count) track\(tracks.count == 1 ? "" : "s"); everything after it moved up.")
 
         case "set_grade":
             let raw = args["clip_ids"] as? [String] ?? (args["clip_id"] as? String).map { [$0] } ?? []
