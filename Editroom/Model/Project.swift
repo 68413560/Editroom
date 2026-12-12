@@ -204,6 +204,7 @@ struct Clip: Identifiable, Codable, Hashable {
     var dropShadow: TextShadow?
     var hueSaturation: HueSaturation?
     var levels: LevelsAdjust?
+    var grain: FilmGrain?
     /// Voice Isolation, on a sound clip.
     var voiceIsolation: VoiceIsolation?
     /// An equalizer, on a sound clip.
@@ -410,6 +411,21 @@ struct VoiceIsolation: Codable, Hashable {
 
 /// Green screen (or blue): that colour taken out of the picture. `threshold` (0-100) is how much of it goes,
 /// `feather` (0-100) how softly the edge goes from kept to taken out.
+/// Film grain: soft clumps of mixed sizes, with a little colour (as colour film's dye clouds), strongest in the
+/// midtones but never gone from the shadows or highlights, a new pattern every frame.
+struct FilmGrain: Codable, Hashable {
+    var on = true
+    /// How strong, 0...100: 45 is fine cinematic grain.
+    var amount = 45.0
+    /// How big the grains are, 0...100.
+    var size = 50.0
+    /// How uneven: 0 is fine and even, 100 mixes in bigger clumps.
+    var roughness = 50.0
+    /// How much colour is in it, 0...100: 0 is black-and-white film's grain. Optional so earlier saves read as 25.
+    var chroma: Double?
+    var colour: Double { chroma ?? 25 }
+}
+
 struct ChromaKey: Codable, Hashable {
     var on = true
     var blue = false

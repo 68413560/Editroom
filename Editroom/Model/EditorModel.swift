@@ -2645,6 +2645,7 @@ final class EditorModel: ObservableObject {
                     if c.isTransformable, s.isTransformable {
                         c.transform = s.transform
                         c.mask = s.mask
+                        c.grain = s.grain
                     }
                     let footage = c.kind == .video || c.kind == .image
                     if footage, s.kind == .video || s.kind == .image {
@@ -2665,14 +2666,14 @@ final class EditorModel: ObservableObject {
             selection.contains(c.id) && (c.transform.map { !$0.isIdentity } ?? false || c.fadeIn > 0 || c.fadeOut > 0
                 || c.gainDB != 0 || c.grade.map { !$0.isNeutral } ?? false || c.hueSaturation.map { !$0.isNeutral } ?? false
                 || c.levels.map { !$0.isNeutral } ?? false || c.mask.map { $0 != ClipMask() } ?? false
-                || c.greenScreen.map { $0 != ChromaKey() } ?? false || c.voiceIsolation.map { $0 != VoiceIsolation(on: $0.on) } ?? false
+                || c.greenScreen.map { $0 != ChromaKey() } ?? false || c.grain.map { $0 != FilmGrain() } ?? false || c.voiceIsolation.map { $0 != VoiceIsolation(on: $0.on) } ?? false
                 || c.eq.map { $0 != Equalizer() } ?? false)
         }
     }
     var canRemoveEffects: Bool {
         project.clips.contains { c in
             selection.contains(c.id) && (c.grade != nil || c.hueSaturation != nil || c.levels != nil || c.mask != nil
-                || c.greenScreen != nil || c.dropShadow != nil || c.voiceIsolation != nil || c.eq != nil)
+                || c.greenScreen != nil || c.grain != nil || c.dropShadow != nil || c.voiceIsolation != nil || c.eq != nil)
         }
     }
 
@@ -2690,6 +2691,7 @@ final class EditorModel: ObservableObject {
                 if c.levels != nil { c.levels = LevelsAdjust() }
                 if c.mask != nil { c.mask = ClipMask() }
                 if c.greenScreen != nil { c.greenScreen = ChromaKey() }
+                if c.grain != nil { c.grain = FilmGrain() }
                 if c.voiceIsolation != nil { c.voiceIsolation = VoiceIsolation() }
                 if c.eq != nil { c.eq = Equalizer() }
                 p.clips[i] = c
@@ -2706,6 +2708,7 @@ final class EditorModel: ObservableObject {
                 p.clips[i].levels = nil
                 p.clips[i].mask = nil
                 p.clips[i].greenScreen = nil
+                p.clips[i].grain = nil
                 p.clips[i].dropShadow = nil
                 p.clips[i].voiceIsolation = nil
                 p.clips[i].eq = nil

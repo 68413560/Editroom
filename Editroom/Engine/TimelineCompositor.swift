@@ -53,6 +53,7 @@ struct RenderLayer {
     /// Added effects that are on (nil when there's none, or it's switched off).
     let mask: ClipMask?
     let greenScreen: ChromaKey?
+    let grain: FilmGrain?
     let dropShadow: TextShadow?
     /// Hue/Saturation and Levels, as one colour table (nil: neither, or both off).
     let adjust: Data?
@@ -77,6 +78,7 @@ struct RenderLayer {
         let effects = clip.kind == .video || clip.kind == .image || clip.kind == .solid
         mask = effects ? clip.mask.flatMap { $0.on ? $0 : nil } : nil
         greenScreen = effects ? clip.greenScreen.flatMap { $0.on ? $0 : nil } : nil
+        grain = effects ? clip.grain.flatMap { $0.on && $0.amount > 0 ? $0 : nil } : nil
         // The mask's own shadow (a Drop Shadow added before there was one is still drawn).
         dropShadow = effects ? (mask?.dropShadow ?? clip.dropShadow.flatMap { $0.on ? $0 : nil }) : nil
         let footage = clip.kind == .video || clip.kind == .image
@@ -403,6 +405,8 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     ])
                 }
             }
+            // Grain on the graded picture, where it is in the frame (so it's the same size on a smaller clip).
+            if let grain = layer.grain { image = ClipEffects.grain(image, grain, at: t, canvas: size) }
             // Its shadow last, under what's showing of it once it's been placed.
             if let shadow = layer.dropShadow { image = ClipEffects.shadow(image, shadow, canvas: size) }
             if opacity < 0.999 {

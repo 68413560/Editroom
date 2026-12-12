@@ -239,6 +239,97 @@ enum ClipEffects {
         return image
     }
 
+    // MARK: Grain
+
+    /// The picture with film grain, as film's grain behaves:
+    /// - soft clumps rather than single pixels, mixed with bigger clumps by Roughness;
+    /// - a softer layer of colour grain (Chroma) that changes hue, not brightness, as colour film's dye clouds do;
+    /// - added to the picture (gamma-encoded, as the compositor works), weighted by its brightness: full in the midtones, about a
+    ///   third in deep shadows and a quarter in highlights, never none (an Overlay or Soft Light blend leaves the
+    ///   ends perfectly clean, which film never is); the brightness stays as it was on average.
+    /// A new pattern every frame, the same one for the same frame (so the viewer and the export agree). Sizes are
+    /// for a 1080-pixel-tall frame; only what's showing of the picture gets it.
+    static func grain(_ image: CIImage, _ grain: FilmGrain, at t: Double, canvas: CGSize) -> CIImage {
+        let frame = CGRect(origin: .zero, size: canvas)
+        let shown = image.extent.isInfinite ? frame : image.extent.intersection(frame)
+        let amount = min(1, max(0, grain.amount / 100))
+        guard amount > 0, !shown.isEmpty else { return image }
+        let k = canvas.height / 1080
+        // Grain size in pixels: 0.8 (Size 0) to 2.4 (Size 100), softened so even the smallest is a clump of pixels.
+        // Size 50 matches, by eye and by measure, a reference of well-made film grain.
+        // Drawn small (an agent's look at a frame, say), a grain less than a pixel across would be harsh pixel
+        // noise: it's kept a pixel across and made fainter instead, as shrinking a full-size frame would.
+        let exact = (0.8 + min(1, max(0, grain.size / 100)) * 1.6) * k
+        let cell = max(1, exact)
+        let rough = min(1, max(0, grain.roughness / 100))
+        let chroma = min(1, max(0, grain.colour / 100))
+        // Where in the endless noise this frame's pattern comes from.
+        var h = UInt64(max(0, (t * 60).rounded(.down))) &* 0x9E37_79B9_7F4A_7C15
+        h ^= h >> 31
+        func layer(_ size: CGFloat, _ salt: UInt64) -> CIImage? {
+            guard let random = CIFilter(name: "CIRandomGenerator")?.outputImage else { return nil }
+            let r = (h &+ salt) &* 0xBF58_476D_1CE4_E5B9
+            let ox = CGFloat(r % 4096), oy = CGFloat((r >> 20) % 4096)
+            // One noise value per grain, smoothed between them and softened into round clumps.
+            return random
+                .transformed(by: CGAffineTransform(translationX: -ox, y: -oy).concatenating(CGAffineTransform(scaleX: size, y: size)))
+                .applyingGaussianBlur(sigma: size * 0.5)
+        }
+        /// Signed noise from differences of a layer's channels (even either side of zero, as one channel alone
+        /// isn't, as Core Image reads it). Opaque, or Core Image clears it.
+        func signed(_ img: CIImage, _ r: CIVector, _ g: CIVector, _ b: CIVector) -> CIImage {
+            img.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": r, "inputGVector": g, "inputBVector": b,
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            ])
+        }
+        /// a + b. Adding images would add their opacity too (to 2, which isn't capped here and then halves the
+        /// colour), so it's their average, doubled, at full opacity.
+        func sum(_ a: CIImage, _ b: CIImage) -> CIImage {
+            a.applyingFilter("CIMix", parameters: [kCIInputBackgroundImageKey: b, kCIInputAmountKey: 0.5])
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 2, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 2, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 2, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                ])
+        }
+        guard let fine = layer(cell, 0), let coarse = layer(cell * 1.8, 0x5151) else { return image }
+        let mixed = rough > 0 ? fine.applyingFilter("CIMix", parameters: [kCIInputBackgroundImageKey: coarse, kCIInputAmountKey: 1 - rough])
+                              : fine
+        // Mixing two layers lowers the noise's spread; that's made up. Then it's scaled so Amount 50 is about as
+        // strong as fine cinematic grain and 100 is heavy.
+        let even = 1 / max(0.5, ((1 - rough) * (1 - rough) + rough * rough).squareRoot())
+        let g = even * amount * 0.12 * min(1, exact)
+        var noise = signed(mixed, CIVector(x: g, y: -g, z: 0, w: 0), CIVector(x: g, y: -g, z: 0, w: 0), CIVector(x: g, y: -g, z: 0, w: 0))
+        if chroma > 0, let dye = layer(cell * 1.6, 0x3131) {
+            // Each channel up or down against the next: colour without changing the brightness.
+            let c = chroma * g * 0.8
+            let tint = signed(dye, CIVector(x: c, y: -c, z: 0, w: 0), CIVector(x: 0, y: c, z: -c, w: 0), CIVector(x: -c, y: 0, z: c, w: 0))
+            noise = sum(noise, tint)
+        }
+        noise = noise.cropped(to: shown)
+        let encoded = image
+        let grained = sum(noise, encoded)
+        // How much of it shows, from the brightness: (0.3 + 0.7 · 4y(1 − y)) · (1 − 0.25y), as a polynomial.
+        let luma = CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0)
+        let curve = CIVector(x: 0.3, y: 2.725, z: -3.5, w: 0.7)
+        let weight = encoded
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": luma, "inputGVector": luma, "inputBVector": luma,
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            ])
+            .applyingFilter("CIColorPolynomial", parameters: [
+                "inputRedCoefficients": curve, "inputGreenCoefficients": curve, "inputBlueCoefficients": curve,
+                "inputAlphaCoefficients": CIVector(x: 1, y: 0, z: 0, w: 0),
+            ])
+        return grained
+            .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: encoded, kCIInputMaskImageKey: weight])
+            .applyingFilter("CIBlendWithAlphaMask", parameters: [
+                kCIInputBackgroundImageKey: CIImage.empty(),
+                kCIInputMaskImageKey: image,
+            ])
+    }
+
     // MARK: Drop shadow
 
     /// The picture over its own soft shadow, the shape of what's showing of it (a masked or keyed clip's shadow follows

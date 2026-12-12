@@ -660,6 +660,31 @@ struct InspectorView: View {
                 .opacity(lv.on ? 1 : 0.5)
             }
         }
+        if let c = clips.first(where: { $0.grain != nil }), let g = c.grain {
+            let have = clips.filter { $0.grain != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("Grain", menu: sectionMenu("Grain", source: have.count == 1 ? c : nil, targets: have, apply: { $0.grain = $1.grain },
+                                                         resettable: true,
+                                                         reset: g == FilmGrain(on: g.on) ? nil : { effect(ids) { $0.grain = FilmGrain(on: g.on) } },
+                                                         remove: { effect(ids) { $0.grain = nil } }),
+                             accessory: AnyView(CaptionEye(on: g.on) { effect(ids) { $0.grain?.on.toggle() } })) {
+                Group {
+                    ParamRow(icon: .symbol("circle.dotted"), label: "Amount", value: g.amount, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.grain?.amount = v.rounded() } })
+                    ParamRow(icon: .symbol("circle.grid.2x2"), label: "Size", value: g.size, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.grain?.size = v.rounded() } })
+                    ParamRow(icon: .symbol("aqi.high"), label: "Roughness", value: g.roughness, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.grain?.roughness = v.rounded() } }, labelWidth: 66)
+                    ParamRow(icon: .symbol("paintpalette"), label: "Chroma", value: g.colour, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.grain?.chroma = v.rounded() } }, labelWidth: 66)
+                }
+                .opacity(g.on ? 1 : 0.5)
+            }
+        }
         if let c = clips.first(where: { $0.mask != nil }), let m = c.mask {
             let have = clips.filter { $0.mask != nil }
             let ids = Set(have.map(\.id))
@@ -785,6 +810,7 @@ struct InspectorView: View {
             grade: shown("Color", add(footage, lacking: { $0.grade == nil }) { $0.grade = ColorGrade() }),
             hueSaturation: shown("Hue/Saturation", add(footage, lacking: { $0.hueSaturation == nil }) { $0.hueSaturation = HueSaturation() }.map { f in { hueRange = .master; f() } }),
             levels: shown("Levels", add(footage, lacking: { $0.levels == nil }) { $0.levels = LevelsAdjust() }),
+            grain: shown("Grain", add(targets, lacking: { $0.grain == nil }) { $0.grain = FilmGrain() }),
             mask: shown("Mask", add(targets, lacking: { $0.mask == nil }) { $0.mask = ClipMask() }),
             greenScreen: shown("Green Screen", add(footage, lacking: { $0.greenScreen == nil }) { $0.greenScreen = ChromaKey() }),
             voiceIsolation: shown("Voice Isolation", add(voices, lacking: { $0.voiceIsolation == nil }) { $0.voiceIsolation = VoiceIsolation() }),
@@ -794,6 +820,7 @@ struct InspectorView: View {
                      paste("Paste Hue/Saturation", model.sectionCopies["Hue/Saturation"]?.hueSaturation, footage,
                            lacking: { $0.hueSaturation == nil }) { c, v in c.hueSaturation = v },
                      paste("Paste Levels", model.sectionCopies["Levels"]?.levels, footage, lacking: { $0.levels == nil }) { c, v in c.levels = v },
+                     paste("Paste Grain", model.sectionCopies["Grain"]?.grain, targets, lacking: { $0.grain == nil }) { c, v in c.grain = v },
                      paste("Paste Mask", model.sectionCopies["Mask"]?.mask, targets, lacking: { $0.mask == nil }) { c, v in c.mask = v },
                      paste("Paste Green Screen", model.sectionCopies["Green Screen"]?.greenScreen, footage,
                            lacking: { $0.greenScreen == nil }) { c, v in c.greenScreen = v },
@@ -2180,6 +2207,7 @@ private struct AddEffectButton: View {
     var grade: (() -> Void)? = nil
     var hueSaturation: (() -> Void)? = nil
     var levels: (() -> Void)? = nil
+    var grain: (() -> Void)? = nil
     let mask: (() -> Void)?
     let greenScreen: (() -> Void)?
     /// For sound: grading, masking and sound each in a group of their own.
@@ -2190,17 +2218,19 @@ private struct AddEffectButton: View {
     @State private var hovering = false
 
     var body: some View {
-        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || equalizer != nil || !pastes.isEmpty {
+        let look = grade != nil || hueSaturation != nil || levels != nil || grain != nil
+        if look || mask != nil || greenScreen != nil || voiceIsolation != nil || equalizer != nil || !pastes.isEmpty {
             Menu {
                 if let grade { Button("Color", action: grade) }
                 if let hueSaturation { Button("Hue/Saturation", action: hueSaturation) }
                 if let levels { Button("Levels", action: levels) }
-                // Colour above, the rest below.
-                if (grade != nil || hueSaturation != nil || levels != nil) && (mask != nil || greenScreen != nil) { Divider() }
+                if let grain { Button("Grain", action: grain) }
+                // Colour and grain above, the rest below.
+                if look && (mask != nil || greenScreen != nil) { Divider() }
                 if let mask { Button("Mask", action: mask) }
                 if let greenScreen { Button("Green Screen", action: greenScreen) }
                 if voiceIsolation != nil || equalizer != nil {
-                    if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil { Divider() }
+                    if look || mask != nil || greenScreen != nil { Divider() }
                     if let voiceIsolation { Button("Voice Isolation", action: voiceIsolation) }
                     if let equalizer { Button("Equalizer", action: equalizer) }
                 }

@@ -881,6 +881,7 @@ enum MCPTools {
             d["equalizer"] = ["on": e.on, "preset": e.preset.map(\.key) ?? "custom", "bass": e.bass, "mid": e.mid, "treble": e.treble,
                               "low_cut": e.cutRumble] as [String: Any]
         }
+        if let g = c.grain { d["grain"] = ["on": g.on, "amount": round3(g.amount), "size": round3(g.size), "roughness": round3(g.roughness), "chroma": round3(g.colour)] as [String: Any] }
         if let k = c.greenScreen {
             d["green_screen"] = ["on": k.on, "screen": k.blue ? "blue" : "green", "threshold": round3(k.threshold), "feather": round3(k.feather)] as [String: Any]
         }
@@ -1040,12 +1041,13 @@ extension MCPTools {
             tool("delete_markers", "Delete markers", "Removes markers.", ["marker_ids": ["type": "array", "items": ["type": "string"]], "all": ["type": "boolean", "description": "Remove every marker."]]),
             tool("set_in_out", "Set in and out", "The in/out range: what Loop plays and what export can be limited to (range_only).",
                  ["in": num("Timeline seconds."), "out": num("Timeline seconds."), "clear": ["type": "boolean", "description": "Remove the range."]]),
-            tool("set_effects", "Hue/saturation, levels, mask, green screen and voice isolation",
+            tool("set_effects", "Hue/saturation, levels, grain, mask, green screen and voice isolation",
                  "Effects on a video, photo or solid, and Voice Isolation and the equalizer on sound. voice_isolation (a sound clip, or a video's linked sound): as Final Cut's, keeps the voice and takes out everything else (noise, room, music); amount (0...100, default 100: all of it out); it's made in the background the first time. equalizer (a sound clip, or a video's linked sound): a preset (clearer_voice; background_music for music under talking; fuller; crisper; phone_call; flat), then bass, mid and treble in dB (-12...12) and low_cut (takes out hum, wind and traffic rumble) to adjust it. hue_saturation (video and photos): Photoshop's Hue/Saturation, for all colors (range master) or one range of them. levels (video and photos): black and white points, 0...255. mask: a rectangle on the clip's picture (before set_transform moves and scales it, so it goes with it), corners 100 for fully round (a circle when square), a shadow under it; a rounded mask with a shadow plus a smaller scale makes a picture-in-picture. green_screen: takes the green (or blue) screen out of the picture, showing what's on the tracks below. Give an object to add or change one (leave out what shouldn't change); {\"remove\": true} takes it off.",
                  ["clip_id": str("A video, photo or solid clip's id."),
                   "hue_saturation": ["type": "object", "description": "remove (true takes it off), on (boolean), range (master, reds, yellows, greens, cyans, blues or magentas; default master), hue (degrees, -180...180), saturation (-100...100), lightness (-100...100). Each range keeps its own values."],
                   "levels": ["type": "object", "description": "remove (true takes it off), on (boolean), black (0...254: this and darker becomes black), white (1...255: this and brighter becomes white), midtones (on the same 0...255 scale, between black and white: halfway leaves the midtones, nearer black brightens them, nearer white darkens them; it keeps them in proportion if black or white move after). Give black and white first when changing them too."],
                   "mask": ["type": "object", "description": "remove (true takes it off), on (boolean), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corners (0...100, 100 fully round), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), shadow (0...100, a soft shadow under it; 0 none)."],
+                  "grain": ["type": "object", "description": "Film grain, as in Photoshop or Lightroom, changing every frame (video, photos and solids): remove (true takes it off), on (boolean), amount (0...100, how strong; default 45, fine cinematic grain; 20 to 30 is subtle, 70 and up heavy), size (0...100, how big the grains are; default 50), roughness (0...100, 0 fine and even, 100 uneven with bigger clumps; default 50), chroma (0...100, how much colour is in it, as colour film's dye clouds; 0 is black-and-white film's grain; default 25)."],
                   "green_screen": ["type": "object", "description": "remove (true takes it off), on (boolean), screen (green or blue), threshold (0...100, how much goes; default 40), feather (0...100, how soft the edge; default 10)."],
                   "voice_isolation": ["type": "object", "description": "remove (true takes it off), on (boolean), amount (0...100: how much of everything but the voice is taken out; default 100)."],
                   "equalizer": ["type": "object", "description": "remove (true takes it off), on (boolean), preset (clearer_voice, background_music, fuller, crisper, phone_call, flat; applied first), bass, mid, treble (dB, -12...12), low_cut (boolean)."]],
@@ -1353,7 +1355,16 @@ extension MCPTools {
                 return json(clipsJSON([c.id], now()))
             }
             guard c.isTransformable else { throw MCPToolError(c.kind == .text ? "Titles have their own outline and shadow: set_title_style." : "Sound has no picture.") }
-            var mask = c.mask, key = c.greenScreen, shadow = c.dropShadow
+            var mask = c.mask, key = c.greenScreen, shadow = c.dropShadow, grain = c.grain
+            if removes(args["grain"]) { grain = nil } else if let o = args["grain"] as? [String: Any] {
+                var g = grain ?? FilmGrain()
+                g.on = o["on"] as? Bool ?? true
+                if let v = double(o["amount"]) { g.amount = v.clamped(to: 0...100) }
+                if let v = double(o["size"]) { g.size = v.clamped(to: 0...100) }
+                if let v = double(o["roughness"]) { g.roughness = v.clamped(to: 0...100) }
+                if let v = double(o["chroma"]) { g.chroma = v.clamped(to: 0...100) }
+                grain = g
+            }
             if removes(args["mask"]) { mask = nil } else if let o = args["mask"] as? [String: Any] {
                 var m = mask ?? ClipMask()
                 m.on = o["on"] as? Bool ?? true
@@ -1399,7 +1410,7 @@ extension MCPTools {
                 if v.white <= v.black { v.white = min(255, v.black + 1) }
                 levels = v
             }
-            let (m, k, s, hs, lv) = (mask, key, shadow, hueSat, levels)
+            let (m, k, s, hs, lv, gr) = (mask, key, shadow, hueSat, levels, grain)
             try await perform([.change(c.id, "Effects") { q in
                 guard let i = q.index(of: c.id) else { return }
                 q.clips[i].mask = m
@@ -1407,6 +1418,7 @@ extension MCPTools {
                 q.clips[i].dropShadow = s
                 q.clips[i].hueSaturation = hs
                 q.clips[i].levels = lv
+                q.clips[i].grain = gr
             }] + enhanceEdits, model, who, draft)
             return json(clipsJSON([c.id], now()))
 

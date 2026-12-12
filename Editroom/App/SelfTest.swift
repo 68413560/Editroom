@@ -3215,6 +3215,57 @@ enum SelfTest {
             log("REIMPORT RETURNED \(good ? "OK" : "FAIL") \(detail)")
             ok = ok && good
         }
+        // Grain: noise over the picture, keeping its overall brightness; a new pattern each frame and the same one for
+        // the same frame; none where the clip isn't showing (outside its mask).
+        do {
+            let m = EditorModel()
+            var p = Project()
+            p.width = 1920; p.height = 1080; p.fps = 30
+            var grey = Clip(trackID: p.videoTracks[0].id, kind: .solid, start: 0, duration: 2)
+            grey.color = RGBA(r: 0.5, g: 0.5, b: 0.5, a: 1)
+            p.clips = [grey]
+            m.load(p, url: nil)
+            /// The red values along the middle row, at full size.
+            func row(_ t: Double) async -> [Double] {
+                guard let built = CompositionBuilder.build(project: m.project, media: m.media, renderSize: CGSize(width: 1920, height: 1080), includeAudio: false)
+                else { return [] }
+                let generator = AVAssetImageGenerator(asset: built.composition)
+                generator.videoComposition = built.videoComposition
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = .zero
+                guard let cg = try? await generator.image(at: CompositionBuilder.time(t)).image else { return [] }
+                let w = cg.width, h = cg.height
+                var px = [UInt8](repeating: 0, count: w * h * 4)
+                guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return (0..<w).map { Double(px[(h / 2 * w + $0) * 4]) }
+            }
+            func mean(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.reduce(0, +) / Double(v.count) }
+            func spread(_ v: [Double]) -> Double { let m = mean(v); return v.isEmpty ? 0 : (v.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(v.count)).squareRoot() }
+            let plain = await row(0.5)
+            m.mutate { $0.clips[0].grain = FilmGrain(amount: 60) }
+            let a = await row(0.5), again = await row(0.5), b = await row(1.0)
+            m.mutate { $0.clips[0].mask = ClipMask(width: 0.5, height: 1) }
+            let masked = await row(0.5)
+            let outside = masked.prefix(masked.count / 5)
+            // Soft clumps, not single pixels: each pixel is a lot like the one beside it.
+            let ma = mean(a)
+            let pairs = zip(a.dropLast(), a.dropFirst()).map { ($0 - ma) * ($1 - ma) }
+            let clump = a.count > 2 ? mean(pairs) / max(1e-6, spread(a) * spread(a)) : 0
+            // Weaker in deep shadow than in the midtones.
+            m.mutate { $0.clips[0].mask = nil; $0.clips[0].color = RGBA(r: 0.04, g: 0.04, b: 0.04, a: 1) }
+            let dark = await row(0.5)
+            let showsOK = spread(plain) < 1 && spread(a) > 4 && spread(a) < 40 && abs(mean(a) - mean(plain)) < 6
+            let framesOK = !a.isEmpty && a == again && a != b
+            let maskOK = !outside.isEmpty && outside.allSatisfy { $0 < 3 }
+            // Weaker in deep shadow, but still there (film's blacks are never clean).
+            let filmOK = clump > 0.3 && spread(dark) < spread(a) * 0.6 && spread(dark) > 0.5
+            let good = showsOK && framesOK && maskOK && filmOK
+            log(String(format: "GRAIN %@ spread %.1f→%.1f (shadows %.1f) mean %.0f→%.0f clumped %.2f sameFrame=%@ newFrame=%@ clearOutsideMask=%@", good ? "OK" : "FAIL",
+                       spread(plain), spread(a), spread(dark), mean(plain), mean(a), clump, (a == again).description, (a != b).description, maskOK.description))
+            ok = ok && good
+        }
         // Downloading music for an agent: audio is kept (with its source noted), anything else refused.
         do {
             let folder = outDir.appendingPathComponent("download-test", isDirectory: true)
