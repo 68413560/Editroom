@@ -71,6 +71,16 @@ enum SelfTest {
             }
             return
         }
+        // `Editroom --loop-probe <file>`: plays a 3-second timeline of that one file with Loop on, ticking as the viewer
+        // does, and reports every time the playhead goes backwards (once per loop is right; more is flicker).
+        if let i = args.firstIndex(of: "--loop-probe"), args.count > i + 1 {
+            let file = URL(fileURLWithPath: args[i + 1])
+            Task { @MainActor in
+                await loopProbe(file)
+                exit(0)
+            }
+            return
+        }
         guard let i = args.firstIndex(of: "--selftest"), args.count > i + 2 else { return }
         let mediaDir = URL(fileURLWithPath: args[i + 1])
         let outDir = URL(fileURLWithPath: args[i + 2])
@@ -298,6 +308,55 @@ enum SelfTest {
         input.markAsFinished()
         await writer.finishWriting()
         return writer.status == .completed
+    }
+
+    static func loopProbe(_ file: URL) async {
+        await BaseVideo.load()
+        let m = EditorModel()
+        var p = Project()
+        p.width = 1920; p.height = 1080; p.fps = 30
+        p.settingsLocked = true
+        m.load(p, url: nil)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let got: [MediaAsset] = await withCheckedContinuation { c in m.importFiles([file], offerMatch: false) { c.resume(returning: $0) } }
+        guard let a = got.first else { log("LOOP PROBE can't import \(file.lastPathComponent)"); return }
+        let dur = 3.0
+        // A video with sound gets its sound too (as placed by hand), unless --silent.
+        let sound = a.hasAudio && !CommandLine.arguments.contains("--silent")
+        m.mutate { p in
+            var v = Clip(trackID: p.videoTracks[0].id, kind: a.kind == .image ? .image : .video, assetID: a.id, start: 0, duration: dur)
+            var clips = [v]
+            if sound {
+                let link = UUID()
+                v.linkID = link
+                clips = [v, Clip(trackID: p.audioTracks[0].id, kind: .audio, assetID: a.id, start: 0, duration: dur, linkID: link)]
+            }
+            p.clips = clips
+        }
+        let wasLoop = m.loop
+        m.loop = true
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        m.togglePlay()
+        var samples: [(at: Double, playhead: Double)] = []
+        let t0 = CACurrentMediaTime()
+        while CACurrentMediaTime() - t0 < 10 {
+            m.tick()
+            _ = m.engine.pullFrame()
+            samples.append((CACurrentMediaTime() - t0, m.playhead))
+            try? await Task.sleep(nanoseconds: 16_666_667)
+        }
+        m.togglePlay()
+        m.loop = wasLoop
+        var jumps: [String] = []
+        for k in 1..<samples.count where samples[k].playhead < samples[k - 1].playhead - 0.001 {
+            jumps.append(String(format: "%.2fs: %.3f → %.3f", samples[k].at, samples[k - 1].playhead, samples[k].playhead))
+        }
+        log("LOOP PROBE \(a.kind)\(sound ? " with sound" : "") \(dur)s timeline: \(jumps.count) backwards jumps in 10s (about 3 is right) loopsItself=\(m.engine.loopsItself)")
+        for j in jumps.prefix(40) { log("  " + j) }
+        // Around the first loop, every tick.
+        if let first = samples.firstIndex(where: { $0.at > dur - 0.3 }) {
+            log("  ticks around the first loop: " + samples[first..<min(samples.count, first + 40)].map { String(format: "%.3f", $0.playhead) }.joined(separator: " "))
+        }
     }
 
     /// Transparent footage (ProRes 4444, HEVC with alpha) over a blue solid keeps the blue showing through, in
@@ -3213,6 +3272,52 @@ enum SelfTest {
             }
             try? fm.removeItem(at: dir)
             log("REIMPORT RETURNED \(good ? "OK" : "FAIL") \(detail)")
+            ok = ok && good
+        }
+        // Blend modes: a light grey over a dark one gives Photoshop's results; a blended clip that fills the frame
+        // still shows what's under it (it isn't skipped as hidden); what's outside a smaller clip is left as it
+        // was; Opacity on Normal mixes halfway; on the bottom track it blends with black; switched off, it's Normal.
+        do {
+            var p = Project()
+            p.width = 640; p.height = 360; p.fps = 30
+            var base = Clip(trackID: p.videoTracks[0].id, kind: .solid, start: 0, duration: 1)
+            base.color = RGBA(r: 0.25, g: 0.25, b: 0.25, a: 1)
+            var top = Clip(trackID: p.videoTracks[1].id, kind: .solid, start: 0, duration: 1)
+            top.color = RGBA(r: 0.75, g: 0.75, b: 0.75, a: 1)
+            let media = MediaStore()
+            /// The middle and the left edge of the frame (red), with the top clip set up by `change`.
+            func look(_ change: (inout Clip) -> Void, bottomOnly: Bool = false) -> (mid: Int, edge: Int) {
+                var q = p
+                var t = top
+                change(&t)
+                if bottomOnly { t.trackID = q.videoTracks[0].id }
+                q.clips = bottomOnly ? [t] : [base, t]
+                guard let px = FormatCheck.frame(q, media: media) else { return (-1, -1) }
+                return (px[3].0, px[0].0)
+            }
+            func near(_ a: Int, _ b: Int) -> Bool { abs(a - b) <= 3 }
+            var results: [String: Bool] = [:]
+            var detail: [String] = []
+            for (mode, want) in [(BlendMode.multiply, 48), (.screen, 207), (.overlay, 96), (.hardLight, 159), (.difference, 128), (.darken, 64), (.lighten, 191)] {
+                let got = look { $0.blend = ClipBlend(mode: mode) }.mid
+                results[mode.key] = near(got, want)
+                if !near(got, want) { detail.append("\(mode.key)=\(got)≠\(want)") }
+            }
+            let normal = look { $0.blend = nil }.mid
+            results["normal"] = near(normal, 191)
+            let half = look { $0.blend = ClipBlend(mode: .normal, opacity: 50) }.mid
+            results["opacity"] = near(half, 128)
+            let halfScreen = look { $0.blend = ClipBlend(mode: .screen, opacity: 50) }.mid
+            results["screen_half"] = near(halfScreen, (64 + 207) / 2)
+            let small = look { $0.blend = ClipBlend(mode: .multiply); $0.transform = ClipTransform(scale: 0.5) }
+            results["outside_kept"] = near(small.edge, 64) && near(small.mid, 48)
+            let bottom = look({ $0.blend = ClipBlend(mode: .screen) }, bottomOnly: true).mid
+            results["bottom_on_black"] = near(bottom, 191)
+            let off = look { $0.blend = ClipBlend(on: false, mode: .multiply) }.mid
+            results["off"] = near(off, 191)
+            let good = results.values.allSatisfy { $0 }
+            log("BLEND \(good ? "OK" : "FAIL") " + results.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                + (detail.isEmpty ? "" : " " + detail.joined(separator: " ")) + " normal=\(normal) half=\(half) bottom=\(bottom)")
             ok = ok && good
         }
         // Grain: noise over the picture, keeping its overall brightness; a new pattern each frame and the same one for

@@ -255,11 +255,11 @@ enum ClipEffects {
         let amount = min(1, max(0, grain.amount / 100))
         guard amount > 0, !shown.isEmpty else { return image }
         let k = canvas.height / 1080
-        // Grain size in pixels: 0.8 (Size 0) to 2.4 (Size 100), softened so even the smallest is a clump of pixels.
-        // Size 50 matches, by eye and by measure, a reference of well-made film grain.
+        // Grain size in pixels: 0.8 (Size 0) to 1.6 (Size 100), softened so even the smallest is a clump of pixels.
+        // Any bigger reads as blotches rather than grain.
         // Drawn small (an agent's look at a frame, say), a grain less than a pixel across would be harsh pixel
         // noise: it's kept a pixel across and made fainter instead, as shrinking a full-size frame would.
-        let exact = (0.8 + min(1, max(0, grain.size / 100)) * 1.6) * k
+        let exact = (0.8 + min(1, max(0, grain.size / 100)) * 0.8) * k
         let cell = max(1, exact)
         let rough = min(1, max(0, grain.roughness / 100))
         let chroma = min(1, max(0, grain.colour / 100))
@@ -301,7 +301,8 @@ enum ClipEffects {
         let even = 1 / max(0.5, ((1 - rough) * (1 - rough) + rough * rough).squareRoot())
         let g = even * amount * 0.12 * min(1, exact)
         var noise = signed(mixed, CIVector(x: g, y: -g, z: 0, w: 0), CIVector(x: g, y: -g, z: 0, w: 0), CIVector(x: g, y: -g, z: 0, w: 0))
-        if chroma > 0, let dye = layer(cell * 1.6, 0x3131) {
+        // The colour at the grain's own size: any bigger and it shows as coloured blotches.
+        if chroma > 0, let dye = layer(cell, 0x3131) {
             // Each channel up or down against the next: colour without changing the brightness.
             let c = chroma * g * 0.8
             let tint = signed(dye, CIVector(x: c, y: -c, z: 0, w: 0), CIVector(x: 0, y: c, z: -c, w: 0), CIVector(x: -c, y: 0, z: c, w: 0))

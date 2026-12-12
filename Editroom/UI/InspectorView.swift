@@ -445,7 +445,10 @@ struct InspectorView: View {
         let graded = visual.filter { ($0.kind == .video || $0.kind == .image) && $0.grade != nil }
         if !graded.isEmpty { colorSection(graded) }
         // Added effects, then the button to add another: one clip (a video, photo or solid) at a time.
-        if !visual.isEmpty, visual.allSatisfy(\.isTransformable) { effectSections(visual) }
+        if !visual.isEmpty, visual.allSatisfy(\.isTransformable) {
+            effectSections(visual)
+            blendSection(visual)
+        }
         if !audio.isEmpty { voiceIsolationSection(audio) }
         if !audio.isEmpty { equalizerSection(audio) }
     }
@@ -764,6 +767,38 @@ struct InspectorView: View {
         }
     }
 
+    /// Blend: the mode and opacity the picture is drawn with on the tracks under it.
+    @ViewBuilder private func blendSection(_ clips: [Clip]) -> some View {
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        if let c = clips.first(where: { $0.blend != nil }), let b = c.blend {
+            let have = clips.filter { $0.blend != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("Blend", menu: sectionMenu("Blend", source: have.count == 1 ? c : nil, targets: have, apply: { $0.blend = $1.blend },
+                                                         resettable: true,
+                                                         reset: b == ClipBlend(on: b.on) ? nil : { effect(ids) { $0.blend = ClipBlend(on: b.on) } },
+                                                         remove: { effect(ids) { $0.blend = nil } }),
+                             accessory: AnyView(CaptionEye(on: b.on) { effect(ids) { $0.blend?.on.toggle() } })) {
+                Group {
+                    titleRow("Mode", icon: "square.2.layers.3d") {
+                        MenuField(label: b.mode.label) {
+                            ForEach(BlendMode.groups.indices, id: \.self) { g in
+                                if g > 0 { Divider() }
+                                ForEach(BlendMode.groups[g], id: \.self) { m in
+                                    Button(m.label) { effect(ids) { $0.blend?.mode = m } }
+                                }
+                            }
+                        }
+                        .frame(width: 150)
+                    }
+                    ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: b.opacity, range: 0...100,
+                             format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.blend?.opacity = v.rounded() } })
+                }
+                .opacity(b.on ? 1 : 0.5)
+            }
+        }
+    }
+
     /// The + at the top right: the effects this clip hasn't got, and ones copied from another clip to paste onto it.
     /// The + at the top right, for one clip or several: each effect is added to the picked clips that haven't got it,
     /// and an effect copied from a clip is pasted onto them (added where there's none, its values replacing the
@@ -813,6 +848,7 @@ struct InspectorView: View {
             grain: shown("Grain", add(targets, lacking: { $0.grain == nil }) { $0.grain = FilmGrain() }),
             mask: shown("Mask", add(targets, lacking: { $0.mask == nil }) { $0.mask = ClipMask() }),
             greenScreen: shown("Green Screen", add(footage, lacking: { $0.greenScreen == nil }) { $0.greenScreen = ChromaKey() }),
+            blend: shown("Blend", add(targets, lacking: { $0.blend == nil }) { $0.blend = ClipBlend() }),
             voiceIsolation: shown("Voice Isolation", add(voices, lacking: { $0.voiceIsolation == nil }) { $0.voiceIsolation = VoiceIsolation() }),
             equalizer: shown("Equalizer", add(voices, lacking: { $0.eq == nil }) { $0.eq = Equalizer() }),
             pastes: [paste("Paste Grade", copiedGrade, footage, lacking: { $0.grade == nil && $0.hueSaturation == nil && $0.levels == nil }) { c, v in
@@ -821,6 +857,7 @@ struct InspectorView: View {
                            lacking: { $0.hueSaturation == nil }) { c, v in c.hueSaturation = v },
                      paste("Paste Levels", model.sectionCopies["Levels"]?.levels, footage, lacking: { $0.levels == nil }) { c, v in c.levels = v },
                      paste("Paste Grain", model.sectionCopies["Grain"]?.grain, targets, lacking: { $0.grain == nil }) { c, v in c.grain = v },
+                     paste("Paste Blend", model.sectionCopies["Blend"]?.blend, targets, lacking: { $0.blend == nil }) { c, v in c.blend = v },
                      paste("Paste Mask", model.sectionCopies["Mask"]?.mask, targets, lacking: { $0.mask == nil }) { c, v in c.mask = v },
                      paste("Paste Green Screen", model.sectionCopies["Green Screen"]?.greenScreen, footage,
                            lacking: { $0.greenScreen == nil }) { c, v in c.greenScreen = v },
@@ -2210,6 +2247,7 @@ private struct AddEffectButton: View {
     var grain: (() -> Void)? = nil
     let mask: (() -> Void)?
     let greenScreen: (() -> Void)?
+    var blend: (() -> Void)? = nil
     /// For sound: grading, masking and sound each in a group of their own.
     var voiceIsolation: (() -> Void)? = nil
     var equalizer: (() -> Void)? = nil
@@ -2219,18 +2257,20 @@ private struct AddEffectButton: View {
 
     var body: some View {
         let look = grade != nil || hueSaturation != nil || levels != nil || grain != nil
-        if look || mask != nil || greenScreen != nil || voiceIsolation != nil || equalizer != nil || !pastes.isEmpty {
+        let layered = mask != nil || greenScreen != nil || blend != nil
+        if look || layered || voiceIsolation != nil || equalizer != nil || !pastes.isEmpty {
             Menu {
                 if let grade { Button("Color", action: grade) }
                 if let hueSaturation { Button("Hue/Saturation", action: hueSaturation) }
                 if let levels { Button("Levels", action: levels) }
                 if let grain { Button("Grain", action: grain) }
                 // Colour and grain above, the rest below.
-                if look && (mask != nil || greenScreen != nil) { Divider() }
+                if look && layered { Divider() }
                 if let mask { Button("Mask", action: mask) }
                 if let greenScreen { Button("Green Screen", action: greenScreen) }
+                if let blend { Button("Blend", action: blend) }
                 if voiceIsolation != nil || equalizer != nil {
-                    if look || mask != nil || greenScreen != nil { Divider() }
+                    if look || layered { Divider() }
                     if let voiceIsolation { Button("Voice Isolation", action: voiceIsolation) }
                     if let equalizer { Button("Equalizer", action: equalizer) }
                 }
