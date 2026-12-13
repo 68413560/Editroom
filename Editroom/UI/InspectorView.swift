@@ -780,14 +780,26 @@ struct InspectorView: View {
                              accessory: AnyView(CaptionEye(on: b.on) { effect(ids) { $0.blend?.on.toggle() } })) {
                 Group {
                     titleRow("Mode", icon: "square.2.layers.3d") {
-                        MenuField(label: b.mode.label) {
-                            ForEach(BlendMode.groups.indices, id: \.self) { g in
-                                if g > 0 { Divider() }
-                                ForEach(BlendMode.groups[g], id: \.self) { m in
-                                    Button(m.label) { effect(ids) { $0.blend?.mode = m } }
-                                }
-                            }
-                        }
+                        BlendModePicker(mode: b.mode,
+                                        preview: { m in
+                                            // The hovered mode, shown in the viewer as a change not yet kept.
+                                            if let m {
+                                                model.live(autoCommit: false) { p in
+                                                    for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].blend?.mode = m }
+                                                }
+                                            } else {
+                                                model.discardLive()
+                                            }
+                                        },
+                                        choose: { m in
+                                            // The hovered mode is already showing: it's kept as it is (one undo step
+                                            // from how it was), rather than put back and applied again, which flashed
+                                            // the old mode for a moment.
+                                            model.live(autoCommit: false) { p in
+                                                for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].blend?.mode = m }
+                                            }
+                                            model.commitLive()
+                                        })
                         .frame(width: 150)
                     }
                     ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: b.opacity, range: 0...100,
@@ -2405,6 +2417,98 @@ struct MenuField<Content: View>: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
+}
+
+/// Blend's Mode: a field like the other menus, but its menu is AppKit's, which says which item the pointer is
+/// on (SwiftUI's menus don't): the mode under the pointer shows in the viewer as it's hovered. Picking one keeps
+/// it; closing the menu without picking puts back the mode the clip had.
+private struct BlendModePicker: View {
+    let mode: BlendMode
+    let preview: (BlendMode?) -> Void
+    let choose: (BlendMode) -> Void
+    @State private var hovering = false
+    @State private var anchor = MenuAnchor()
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Text(mode.label).font(.system(size: 11.5)).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Theme.textDim)
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering ? Theme.hover : Theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.ink.opacity(0.05)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(MenuAnchorView(anchor: anchor))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+
+    private func open() {
+        guard let view = anchor.view else { return }
+        let tracker = BlendMenuTracker(preview: preview)
+        let menu = NSMenu()
+        menu.delegate = tracker
+        menu.autoenablesItems = false
+        var current: NSMenuItem?
+        for (g, group) in BlendMode.groups.enumerated() {
+            if g > 0 { menu.addItem(.separator()) }
+            for m in group {
+                let item = NSMenuItem(title: m.label, action: #selector(BlendMenuTracker.pick(_:)), keyEquivalent: "")
+                item.target = tracker
+                item.representedObject = m.rawValue
+                item.state = m == mode ? .on : .off
+                if m == mode { current = item }
+                menu.addItem(item)
+            }
+        }
+        // Opens with the current mode over the field, as a pop-up menu does; returns once it's closed.
+        let chosen = menu.popUp(positioning: current, at: NSPoint(x: 0, y: view.bounds.height), in: view)
+        if chosen, let m = tracker.picked ?? tracker.highlighted {
+            choose(m)
+        } else {
+            preview(nil)
+        }
+    }
+}
+
+/// Follows Blend's menu: what's hovered is previewed, what's clicked is kept.
+private final class BlendMenuTracker: NSObject, NSMenuDelegate {
+    let preview: (BlendMode?) -> Void
+    var picked: BlendMode?
+    var highlighted: BlendMode?
+    init(preview: @escaping (BlendMode?) -> Void) { self.preview = preview }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        let m = (item?.representedObject as? String).flatMap(BlendMode.init(rawValue:))
+        // Off the items (between them, or out of the menu): the clip's own mode.
+        highlighted = m
+        preview(m)
+    }
+
+    @objc func pick(_ item: NSMenuItem) {
+        picked = (item.representedObject as? String).flatMap(BlendMode.init(rawValue:))
+    }
+}
+
+/// The view a menu opens from (SwiftUI doesn't give one).
+private final class MenuAnchor {
+    weak var view: NSView?
+}
+
+private struct MenuAnchorView: NSViewRepresentable {
+    let anchor: MenuAnchor
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        anchor.view = v
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) { anchor.view = nsView }
 }
 
 /// Font family chooser: a field showing the current font that opens a searchable list, each name
