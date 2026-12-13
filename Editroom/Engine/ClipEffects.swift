@@ -249,6 +249,14 @@ enum ClipEffects {
     ///   ends perfectly clean, which film never is); the brightness stays as it was on average.
     /// A new pattern every frame, the same one for the same frame (so the viewer and the export agree). Sizes are
     /// for a 1080-pixel-tall frame; only what's showing of the picture gets it.
+    /// SplitMix64's finisher: every bit of the result depends on every bit of `x`.
+    static func scramble(_ x: UInt64) -> UInt64 {
+        var z = x &+ 0x9E37_79B9_7F4A_7C15
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
     static func grain(_ image: CIImage, _ grain: FilmGrain, at t: Double, canvas: CGSize) -> CIImage {
         let frame = CGRect(origin: .zero, size: canvas)
         let shown = image.extent.isInfinite ? frame : image.extent.intersection(frame)
@@ -263,17 +271,48 @@ enum ClipEffects {
         let cell = max(1, exact)
         let rough = min(1, max(0, grain.roughness / 100))
         let chroma = min(1, max(0, grain.colour / 100))
-        // Where in the endless noise this frame's pattern comes from.
-        var h = UInt64(max(0, (t * 60).rounded(.down))) &* 0x9E37_79B9_7F4A_7C15
-        h ^= h >> 31
+        // Which frame this is, for where in the noise its pattern comes from.
+        let h = UInt64(max(0, (t * 60).rounded(.down)))
+        /// a + b. Adding images would add their opacity too (to 2, which isn't capped here and then halves the
+        /// colour), so it's their average, doubled, at full opacity.
+        func sum(_ a: CIImage, _ b: CIImage) -> CIImage {
+            a.applyingFilter("CIMix", parameters: [kCIInputBackgroundImageKey: b, kCIInputAmountKey: 0.5])
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 2, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 2, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 2, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                ])
+        }
+        /// Each channel from its own place in the noise. Core Image's noise is one fixed pattern, so a frame taken from
+        /// a single place is the last frame's pattern moved, and the eye sees the grain slide (up, across, diagonally);
+        /// the differences between channels from unrelated places are a new pattern every frame, as film's grain is.
+        // What's drawn, with room for the softening at its edges.
+        let around = shown.insetBy(dx: -16 * k - 8, dy: -16 * k - 8)
         func layer(_ size: CGFloat, _ salt: UInt64) -> CIImage? {
-            guard let random = CIFilter(name: "CIRandomGenerator")?.outputImage else { return nil }
-            let r = (h &+ salt) &* 0xBF58_476D_1CE4_E5B9
-            let ox = CGFloat(r % 4096), oy = CGFloat((r >> 20) % 4096)
+            var channels: [CIImage] = []
+            for (i, pick) in [CIVector(x: 1, y: 0, z: 0, w: 0), CIVector(x: 0, y: 1, z: 0, w: 0), CIVector(x: 0, y: 0, z: 1, w: 0)].enumerated() {
+                guard let random = CIFilter(name: "CIRandomGenerator")?.outputImage else { return nil }
+                // Scrambled (not just multiplied: then every channel's place moved by the same amount from frame to
+                // frame, and the pattern still slid).
+                let r = scramble(scramble(h) ^ (salt &+ UInt64(i) &* 0x632B_E59B_D9B4_E019))
+                let ox = CGFloat(r % 4096), oy = CGFloat((r >> 32) % 4096)
+                // Turned to its own angle too: a turned pattern can't be had from the last frame's by any move, so
+                // nothing is left for the eye to follow from frame to frame.
+                let angle = CGFloat((r >> 12) & 0xFFFF) / 65536 * 2 * .pi
+                let zero = CIVector(x: 0, y: 0, z: 0, w: 0)
+                channels.append(random
+                    .transformed(by: CGAffineTransform(translationX: -ox, y: -oy).concatenating(CGAffineTransform(rotationAngle: angle))
+                        .concatenating(CGAffineTransform(scaleX: size, y: size)))
+                    // The noise's opacity is random too, and colour filters divide by it: where it's near nothing, that
+                    // made values in the thousands (bright and pure-coloured specks). Fully opaque, the values are the
+                    // noise's own, evenly spread from 0 to 1.
+                    .settingAlphaOne(in: around)
+                    .applyingFilter("CIColorMatrix", parameters: [
+                        "inputRVector": i == 0 ? pick : zero, "inputGVector": i == 1 ? pick : zero, "inputBVector": i == 2 ? pick : zero,
+                        "inputAVector": zero, "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                    ]))
+            }
             // One noise value per grain, smoothed between them and softened into round clumps.
-            return random
-                .transformed(by: CGAffineTransform(translationX: -ox, y: -oy).concatenating(CGAffineTransform(scaleX: size, y: size)))
-                .applyingGaussianBlur(sigma: size * 0.5)
+            return sum(sum(channels[0], channels[1]), channels[2]).applyingGaussianBlur(sigma: size * 0.5)
         }
         /// Signed noise from differences of a layer's channels (even either side of zero, as one channel alone
         /// isn't, as Core Image reads it). Opaque, or Core Image clears it.
@@ -284,22 +323,13 @@ enum ClipEffects {
                 "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
             ])
         }
-        /// a + b. Adding images would add their opacity too (to 2, which isn't capped here and then halves the
-        /// colour), so it's their average, doubled, at full opacity.
-        func sum(_ a: CIImage, _ b: CIImage) -> CIImage {
-            a.applyingFilter("CIMix", parameters: [kCIInputBackgroundImageKey: b, kCIInputAmountKey: 0.5])
-                .applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: 2, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 2, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: 2, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                ])
-        }
         guard let fine = layer(cell, 0), let coarse = layer(cell * 1.8, 0x5151) else { return image }
         let mixed = rough > 0 ? fine.applyingFilter("CIMix", parameters: [kCIInputBackgroundImageKey: coarse, kCIInputAmountKey: 1 - rough])
                               : fine
         // Mixing two layers lowers the noise's spread; that's made up. Then it's scaled so Amount 50 is about as
         // strong as fine cinematic grain and 100 is heavy.
         let even = 1 / max(0.5, ((1 - rough) * (1 - rough) + rough * rough).squareRoot())
-        let g = even * amount * 0.12 * min(1, exact)
+        let g = even * amount * 0.26 * min(1, exact)
         var noise = signed(mixed, CIVector(x: g, y: -g, z: 0, w: 0), CIVector(x: g, y: -g, z: 0, w: 0), CIVector(x: g, y: -g, z: 0, w: 0))
         // The colour at the grain's own size: any bigger and it shows as coloured blotches.
         if chroma > 0, let dye = layer(cell, 0x3131) {
