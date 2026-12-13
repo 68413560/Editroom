@@ -836,7 +836,7 @@ struct InspectorView: View {
             guard let value, !which.isEmpty, several || which.contains(where: lacking) else { return nil }
             // The sections it brings, open and in view (Paste Grade: Color, Hue/Saturation and Levels).
             let section = String(title.dropFirst("Paste ".count))
-            let opens = section == "Grade" ? ["Color", "Hue/Saturation", "Levels"] : [section]
+            let opens = section == "Grade" ? ["Grade", "Hue/Saturation", "Levels"] : [section]
             let apply = each(which) { body(&$0, value) }
             return (title, {
                 opens.forEach(InspectorSectionState.open)
@@ -854,7 +854,7 @@ struct InspectorView: View {
             } }
         }
         return AddEffectButton(
-            grade: shown("Color", add(footage, lacking: { $0.grade == nil }) { $0.grade = ColorGrade() }),
+            grade: shown("Grade", add(footage, lacking: { $0.grade == nil }) { $0.grade = ColorGrade() }),
             hueSaturation: shown("Hue/Saturation", add(footage, lacking: { $0.hueSaturation == nil }) { $0.hueSaturation = HueSaturation() }.map { f in { hueRange = .master; f() } }),
             levels: shown("Levels", add(footage, lacking: { $0.levels == nil }) { $0.levels = LevelsAdjust() }),
             grain: shown("Grain", add(targets, lacking: { $0.grain == nil }) { $0.grain = FilmGrain() }),
@@ -1270,8 +1270,8 @@ struct InspectorView: View {
                 }
             }
         }
-        InspectorSection("Color", menu: SectionMenu(copy: clips.count == 1 ? { model.sectionCopies["Color"] = clips[0] } : nil,
-                                                    paste: model.sectionCopies["Color"].flatMap { s in s.grade == nil ? nil : {
+        InspectorSection("Grade", menu: SectionMenu(copy: clips.count == 1 ? { model.sectionCopies["Grade"] = clips[0] } : nil,
+                                                    paste: model.sectionCopies["Grade"].flatMap { s in s.grade == nil ? nil : {
                                                         let g = s.grade
                                                         model.mutate { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].grade = g } }
                                                     } }, copyable: true,
@@ -2272,7 +2272,7 @@ private struct AddEffectButton: View {
         let layered = mask != nil || greenScreen != nil || blend != nil
         if look || layered || voiceIsolation != nil || equalizer != nil || !pastes.isEmpty {
             Menu {
-                if let grade { Button("Color", action: grade) }
+                if let grade { Button("Grade", action: grade) }
                 if let hueSaturation { Button("Hue/Saturation", action: hueSaturation) }
                 if let levels { Button("Levels", action: levels) }
                 if let grain { Button("Grain", action: grain) }

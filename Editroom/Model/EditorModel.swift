@@ -2739,7 +2739,7 @@ final class EditorModel: ObservableObject {
 
     // MARK: Copy and paste grade
 
-    /// A clip's grade: its Color, Hue/Saturation and Levels together (what "Graded" on the timeline means).
+    /// A clip's grade: its Grade, Hue/Saturation and Levels together (what the colour wheel on a timeline clip means).
     struct GradeCopy: Equatable {
         var color: ColorGrade?
         var hueSaturation: HueSaturation?
