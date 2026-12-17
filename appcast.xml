@@ -3,19 +3,16 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.3.7</title>
-      <pubDate>Sun, 13 Dec 2026 00:40:38 +0000</pubDate>
-      <sparkle:version>38</sparkle:version>
-      <sparkle:shortVersionString>1.3.7</sparkle:shortVersionString>
+      <title>Version 1.3.8</title>
+      <pubDate>Thu, 17 Dec 2026 22:17:15 +0000</pubDate>
+      <sparkle:version>39</sparkle:version>
+      <sparkle:shortVersionString>1.3.8</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.3.7</link>
-      <changes><![CDATA[Grain: New film grain effect (+ › Grain).
-Blend: New blend modes with hover preview (+ › Blend).
-Grade: Color is now Grade; graded clips show a colour wheel.
-Playback: Fixed playhead flicker when looping without sound.
-Media: Re-importing a missing file brings it back.
-AI agents: No more silent hangs when Editroom is busy; new remove_range tool.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.3.7/Editroom.dmg" sparkle:edSignature="1ktzUKOFsmNATjMqmx1917TgKOlZ0nmuX6OiEEao2qBSmRdnA3Wgu8C7wNqo6xgYpcqV8CHG2rlP5ceak79MCQ==" length="13899894" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.3.8</link>
+      <changes><![CDATA[Tabs, Magic, and Export buttons stay anchored when resizing the window.
+Reverse now works across multiple selected clips, including linked audio.
+New Reverse as Group command reverses both playback and clip order.]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.3.8/Editroom.dmg" sparkle:edSignature="h2PyPc2SNxsclx6776v8aoiqBY0XmYyZOJxFVfj5AHxVsGPhHJZw6S4O60y/zTVi0EQyXpifix3mvypGZTGOCg==" length="13916222" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
