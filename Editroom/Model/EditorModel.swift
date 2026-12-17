@@ -2546,39 +2546,81 @@ final class EditorModel: ObservableObject {
 
     // MARK: Reverse
 
-    /// Plays the selected clip (and its linked audio) backwards, straight away and at any length:
-    /// the picture is read backwards from the original file as it plays, and the sound is reversed
-    /// once per file in the background (a fraction of a second for most). Reversing again plays
-    /// it forwards.
-    func reverseSelection() {
-        guard let c = project.clips.first(where: { selection.contains($0.id) && $0.playsSource && !project.isLocked($0.trackID) }) else { return }
-        let group = project.unlocked(project.linked([c.id]))
+    private var reverseTargets: [Clip] {
+        let ids = project.unlocked(project.linked(project.unlocked(selection)))
+        return project.clips.filter { ids.contains($0.id) && $0.playsSource }
+    }
 
-        // Older projects reversed into a copy of the file: point back at the original footage.
-        if c.reversedFrom != nil {
-            mutate { p in
-                for i in p.clips.indices where group.contains(p.clips[i].id) {
-                    guard let from = p.clips[i].reversedFrom else { continue }
+    var reverseTitle: String {
+        let clips = reverseTargets
+        if clips.isEmpty || clips.allSatisfy({ !$0.isReversed }) { return "Reverse" }
+        return clips.allSatisfy(\.isReversed) ? "Play Forwards" : "Toggle Reverse"
+    }
+
+    /// Reflect the entire range in time, keeping track assignments, gaps and linked offsets.
+    /// Never split a locked pair or overwrite a clip outside the selection.
+    private func mirroredSelection() -> [UUID: Clip]? {
+        let ids = project.linked(selection)
+        guard ids.count > 1, project.unlocked(ids) == ids else { return nil }
+        let clips = project.clips.filter { ids.contains($0.id) }
+        guard let first = clips.map(\.start).min(), let last = clips.map(\.end).max() else { return nil }
+        var changes: [UUID: Clip] = [:]
+        var moved = false
+        for var clip in clips {
+            let start = first + (last - clip.end)
+            if abs(start - clip.start) > 1e-6 { moved = true }
+            clip.start = start
+            changes[clip.id] = clip
+        }
+        guard moved, project.fits(changes) else { return nil }
+        // Keep transitions at the cuts. After reflection an interior cut leads into
+        // the former left clip, and a cut at the range start leads into the new first clip.
+        for clip in clips where clip.transitionIn != nil { changes[clip.id]?.transitionIn = nil }
+        for clip in clips where clip.transitionIn != nil {
+            if let before = project.previous(touching: clip), ids.contains(before.id) {
+                changes[before.id]?.transitionIn = clip.transitionIn
+            } else if let atCut = changes.values.first(where: {
+                $0.trackID == clip.trackID && abs($0.start - clip.start) < 1e-6
+            }) {
+                changes[atCut.id]?.transitionIn = clip.transitionIn
+            } else {
+                changes[clip.id]?.transitionIn = clip.transitionIn
+            }
+        }
+        return changes
+    }
+
+    var canReverseAsGroup: Bool { selection.count > 1 && mirroredSelection() != nil }
+
+    func reverseSelection(asGroup: Bool = false) {
+        let targets = reverseTargets
+        let changes: [UUID: Clip]
+        if asGroup {
+            guard let moved = mirroredSelection() else { return }
+            changes = moved
+        } else {
+            guard !targets.isEmpty else { return }
+            changes = [:]
+        }
+        let ids = Set(targets.map(\.id))
+        let audio = Set(targets.filter { $0.kind == .audio && !$0.isReversed }.compactMap(\.assetID))
+        for id in audio { media.prepareReversedAudio(id) }
+        mutate { p in
+            for i in p.clips.indices {
+                let id = p.clips[i].id
+                if let moved = changes[id] { p.clips[i] = moved }
+                guard ids.contains(id) else { continue }
+                let m = p.clips[i]
+                if let from = m.reversedFrom {
+                    // Older projects reversed into a copy of the file.
                     p.clips[i].assetID = from.assetID
                     p.clips[i].sourceStart = from.sourceStart
                     p.clips[i].reversedFrom = nil
+                } else if let length = p.asset(m.assetID)?.duration {
+                    p.clips[i].sourceStart = max(0, length - (m.sourceStart + m.sourceLength))
+                    p.clips[i].ramp = m.ramp?.mirrored(length: length)
+                    p.clips[i].reversed = m.playsBackwards ? nil : true
                 }
-            }
-            return
-        }
-
-        let backwards = !c.playsBackwards
-        for m in project.clips where group.contains(m.id) && m.kind == .audio && backwards {
-            if let id = m.assetID { media.prepareReversedAudio(id) }
-        }
-        mutate { p in
-            for i in p.clips.indices where group.contains(p.clips[i].id) && p.clips[i].playsSource && p.clips[i].reversedFrom == nil {
-                guard let length = p.asset(p.clips[i].assetID)?.duration else { continue }
-                let m = p.clips[i]
-                // The same stretch of the file, measured from the other end.
-                p.clips[i].sourceStart = max(0, length - (m.sourceStart + m.sourceLength))
-                p.clips[i].ramp = m.ramp?.mirrored(length: length)
-                p.clips[i].reversed = backwards ? true : nil
             }
         }
     }

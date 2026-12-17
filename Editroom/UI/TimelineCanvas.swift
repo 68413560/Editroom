@@ -1178,7 +1178,12 @@ final class TimelineCanvas: NSView {
             menu.addItem(ActionItem("Reveal in Media", enabled: h.clip.assetID.flatMap { model.project.asset($0) } != nil) { model.revealInMedia(h.clip.id) })
             if h.clip.kind.usesSource {
                 menu.addItem(ActionItem("Freeze Frame at Playhead", enabled: h.clip.kind == .video && !h.clip.isFreeze && t >= h.clip.start && t < h.clip.end) { model.freezeFrame() })
-                menu.addItem(ActionItem(!h.clip.isReversed ? "Reverse" : "Play Forwards", enabled: !h.clip.isFreeze) { model.reverseSelection() })
+            }
+            if h.clip.kind.usesSource || model.canReverse {
+                menu.addItem(ActionItem(model.reverseTitle, enabled: model.canReverse) { model.reverseSelection() })
+            }
+            if model.selection.count > 1 {
+                menu.addItem(ActionItem("Reverse as Group", enabled: model.canReverseAsGroup) { model.reverseSelection(asGroup: true) })
             }
             if h.clip.playsSource {
                 let speed = NSMenuItem(title: "Speed", action: nil, keyEquivalent: "")

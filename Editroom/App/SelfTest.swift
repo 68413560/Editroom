@@ -91,6 +91,45 @@ enum SelfTest {
     }
 
     @MainActor
+    private static func checkMultiReverse() -> Bool {
+        var p = Project()
+        let asset = MediaAsset(path: "/tmp/editroom-selftest/reverse.mov", name: "reverse.mov", kind: .video,
+                               duration: 10, width: 1920, height: 1080, fps: 30, hasAudio: true)
+        p.assets = [asset]
+        for (start, duration) in [(2.0, 3.0), (6.0, 1.0)] {
+            let link = UUID()
+            for track in [p.videoTracks[0], p.audioTracks[0]] {
+                p.clips.append(Clip(trackID: track.id, kind: track.kind == .video ? .video : .audio,
+                                    assetID: asset.id, start: start, duration: duration, sourceStart: 1, linkID: link))
+            }
+        }
+        let model = EditorModel()
+        model.load(p, url: nil)
+        model.selection = Set(p.clips.prefix(3).map(\.id))
+        model.reverseSelection()
+        let reversed = model.project.clips
+        let inPlace = reversed.allSatisfy(\.playsBackwards) && reversed.map(\.start) == [2, 2, 6, 6]
+            && reversed.map(\.sourceStart) == [6, 6, 8, 8]
+        model.reverseSelection()
+        let restored = model.project.clips == p.clips
+        model.reverseSelection(asGroup: true)
+        let group = model.project.clips.map(\.start) == [4, 4, 2, 2] && model.project.clips.allSatisfy(\.playsBackwards)
+        model.undo()
+        let undone = model.project.clips == p.clips
+        p.clips.append(Clip(trackID: p.videoTracks[0].id, kind: .solid, start: 5, duration: 1))
+        model.load(p, url: nil)
+        model.selection = Set(p.clips.prefix(4).map(\.id))
+        guard inPlace, restored, group, undone, !model.canReverseAsGroup else { return false }
+        p.clips[0].reversed = true
+        p.clips[1].reversed = true
+        p.audioTracks[0].locked = true
+        model.load(p, url: nil)
+        model.selection = [p.clips[0].id, p.clips[2].id]
+        model.reverseSelection()
+        return model.project.clips.map(\.isReversed) == [false, true, true, false, false]
+    }
+
+    @MainActor
     static func enhanceCheck(_ file: URL, amount: Double = 100) async {
         let media = MediaStore()
         guard let asset = await media.importFile(file) else { return log("ENHANCE CHECK can't import \(file.path)") }
@@ -2371,6 +2410,9 @@ enum SelfTest {
             log("MENTION FOLDER \(folderOK ? "OK" : "FAIL") names=\(namesOK) \(names.sorted()) find=\(findOK) plain=\(plainOK) told=\(toldOK) laidOut=\(laidOut) only=\(onlyOK) local=\(localOK) just=\(justOK) suffix=\(suffixOK)")
             ok = ok && folderOK
         }
+        let multiReverse = checkMultiReverse()
+        log("MULTI REVERSE \(multiReverse ? "OK" : "FAIL")")
+        ok = ok && multiReverse
         // Pasting into another project (another tab): the media comes too, once, linked to the same file; media it
         // already has (the same file) is used, not added again; clips keep their tracks by place (V3 stays V3, made there if need be).
         do {
