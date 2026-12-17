@@ -337,8 +337,7 @@ final class EditorModel: ObservableObject {
                     try? await Task.sleep(nanoseconds: 4_000_000_000)
                     // The made-ahead frames for what's on the timeline, unless testing without them.
                     let made = Date()
-                    let videos = Set(self.project.clips.filter { $0.kind == .video }.compactMap(\.assetID))
-                    while !args.contains("exact"), !videos.allSatisfy({ self.media.scrubCache.has($0) }), Date().timeIntervalSince(made) < 120 {
+                    while !args.contains("exact"), self.media.scrubCache.isPreparing, Date().timeIntervalSince(made) < 120 {
                         try? await Task.sleep(nanoseconds: 100_000_000)
                     }
                     FileHandle.standardError.write(String(format: "SCRUB frames ready after %.1fs\n", Date().timeIntervalSince(made)).data(using: .utf8)!)
@@ -355,7 +354,7 @@ final class EditorModel: ObservableObject {
                     }
                     let secs = Date().timeIntervalSince(t0)
                     let stop = Date()
-                    while abs(self.engine.shownTime - self.playhead) > 1.5 / self.project.fps, Date().timeIntervalSince(stop) < 3 {
+                    while abs(self.engine.shownTime - self.playhead) > self.engine.frameTolerance, Date().timeIntervalSince(stop) < 3 {
                         try? await Task.sleep(nanoseconds: 2_000_000)
                     }
                     FileHandle.standardError.write(String(format: "SCRUB %@: viewer updated %.0f times a second, exact frame %.0f ms after stopping (shown %.3f, playhead %.3f)\n",
@@ -390,7 +389,7 @@ final class EditorModel: ObservableObject {
                         let t = d * (0.1 + 0.8 * Double((i * 7) % 24) / 24)
                         let asked = Date()
                         if exact { self.seek(to: t) } else { self.scrub(to: t) }
-                        while abs(self.engine.shownTime - self.playhead) > (exact ? 1.5 / self.project.fps : 0.8), Date().timeIntervalSince(asked) < 2 {
+                        while abs(self.engine.shownTime - self.playhead) > self.engine.frameTolerance, Date().timeIntervalSince(asked) < 2 {
                             try? await Task.sleep(nanoseconds: 1_000_000)
                         }
                         waits.append(Date().timeIntervalSince(asked) * 1000)
@@ -1287,6 +1286,8 @@ final class EditorModel: ObservableObject {
         guard let t else {
             if skimTime != nil {
                 skimTime = nil
+                settleWork?.cancel()
+                engine.endScrubFrames()
                 if !isPlaying { engine.seek(to: playhead) }
             }
             return
@@ -1295,10 +1296,7 @@ final class EditorModel: ObservableObject {
         let time = min(max(0, project.snapFrame(t)), project.duration)
         guard time != skimTime else { return }
         skimTime = time
-        if !engine.showScrubFrame(at: time, cache: media.scrubCache) {
-            engine.seek(to: time, fast: true)
-        }
-        settleSoon()
+        previewScrub(at: time)
         scrubSound(at: time)
     }
 
@@ -1355,11 +1353,12 @@ final class EditorModel: ObservableObject {
         playhead = project.snapFrame(raw)
         // Skip a redundant exact seek when the viewer is already showing the paused frame — avoids flushing
         // the hardware decoder and re-decoding from the previous keyframe on large 4K long-GOP files.
-        if abs(engine.shownTime - playhead) > 1.5 / max(project.fps, 1) || engine.seekInFlight {
+        if abs(engine.shownTime - playhead) > engine.frameTolerance || engine.seekInFlight {
             engine.seek(to: playhead)
         } else {
             engine.setPausedTime(playhead)
         }
+        engine.prepareScrub(at: playhead, cache: media.scrubCache)
         if audioScrub { scrubber.prepare(project: project, media: media) }
     }
 
@@ -1369,32 +1368,38 @@ final class EditorModel: ObservableObject {
         settleWork?.cancel()
         engine.endScrubFrames()
         if isPlaying {
+            startOnTick = false
             engine.pause()
             isPlaying = false
         }
         playhead = max(0, project.snapFrame(time))
         engine.seek(to: playhead)
+        engine.prepareScrub(at: playhead, cache: media.scrubCache)
     }
 
-    /// Moving the playhead by dragging it: the viewer keeps up with the nearest frame it can show at
-    /// once, and the exact frame follows when the drag rests for a moment or stops.
+    /// Only moving drags use the proxy. A click and the end of a drag go directly
+    /// to the exact player frame without first presenting a different picture.
     func scrub(to time: Double) {
         sourcePreview.clear()
         skimTime = nil
         if isPlaying {
+            startOnTick = false
             engine.pause()
             isPlaying = false
         }
         playhead = max(0, project.snapFrame(time))
-        // A frame from the made-ahead ones at once if they're there; the player's own seek otherwise.
-        if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
-            engine.endScrubFrames()
-            engine.seek(to: playhead, fast: true)
+        previewScrub(at: playhead)
+    }
+
+    private func previewScrub(at time: Double) {
+        settleWork?.cancel()
+        if engine.showScrubFrame(at: time, cache: media.scrubCache) {
+            engine.scheduleAudioPrime(at: time)
+            settleSoon()
         } else {
-            // Prime audio directly at the scrubbed playhead so pressing Play right after scrubbing is already ready.
-            engine.scheduleAudioPrime(at: playhead, delay: 0.035)
+            engine.endScrubFrames()
+            engine.seek(to: time, primeAudio: false)
         }
-        settleSoon()
     }
 
     /// Live-previews a paused edit at `time` (used while dragging keyframe/ramp graph dots): refreshes
@@ -1410,7 +1415,7 @@ final class EditorModel: ObservableObject {
         rebuildNow(refreshPlayer: false)
         if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
             engine.endScrubFrames()
-            engine.seek(to: playhead, fast: moved)
+            engine.seek(to: playhead, primeAudio: !moved)
         }
     }
 
@@ -1434,7 +1439,6 @@ final class EditorModel: ObservableObject {
 
     /// The exact frame once scrubbing or skimming rests (the playhead's, or the skimmer's).
     private func settleSoon() {
-        settleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isPlaying else { return }
             self.engine.endScrubFrames()

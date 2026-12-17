@@ -291,9 +291,10 @@ enum SelfTest {
         FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
     }
 
-    /// A one-second 640×360 test clip whose picture is `value(x)` across (the same down): 10-bit HEVC in HLG (the
+    /// A 640×360 test clip whose picture is `value(x)` across (the same down): 10-bit HEVC in HLG (the
     /// values are the HLG signal), or SDR in Rec.709.
-    private static func makeTestClip(_ url: URL, hlg: Bool, alphaCodec: AVVideoCodecType? = nil, value: (Int) -> Double) async -> Bool {
+    private static func makeTestClip(_ url: URL, hlg: Bool, alphaCodec: AVVideoCodecType? = nil,
+                                     presentationFrames: [Int] = Array(0..<30), value: (Int) -> Double) async -> Bool {
         try? FileManager.default.removeItem(at: url)
         let W = 640, H = 360
         guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return false }
@@ -322,7 +323,7 @@ enum SelfTest {
             return UInt16(min(0x7BFF, (UInt32(exp) << 10 | man >> 13) + ((man >> 12) & 1)))
         }
         let columns = (0..<W).map { half(Float(value($0))) }
-        for f in 0..<30 {
+        for f in presentationFrames {
             while !input.isReadyForMoreMediaData { try? await Task.sleep(nanoseconds: 2_000_000) }
             guard let pool = adaptor.pixelBufferPool else { return false }
             var pb: CVPixelBuffer?
@@ -347,6 +348,24 @@ enum SelfTest {
         input.markAsFinished()
         await writer.finishWriting()
         return writer.status == .completed
+    }
+
+    /// A screen recording holds a picture across a long pause and a cache page boundary.
+    /// At a cut, forward and reverse playback select opposite sides of the boundary.
+    private static func checkScrubTiming(_ out: URL) async -> Bool {
+        let url = out.appendingPathComponent("scrub-timing.mov")
+        let frames = [0, 1, 5, 9, 28, 29, 116, 132, 133]
+        guard await makeTestClip(url, hlg: false, presentationFrames: frames, value: { _ in 0.5 }),
+              let first = await ScrubCache.build(url, duration: 4.5),
+              let second = await ScrubCache.build(url, duration: 4.5, page: 1) else { return false }
+        let boundary = 28.0 / 30
+        return first.times.count == 7 && first.index(at: 0) == 0
+            && first.index(at: 0.9) == 3 && first.index(at: boundary) == 4
+            && first.index(at: boundary, backwards: true) == 3
+            && first.index(at: 3.99) == 6
+            && second.times.first.map { $0 <= 4 } == true
+            && second.index(at: 4.39) == 0 && second.index(at: 4.4) == 1
+            && second.index(at: 4.4, backwards: true) == 0
     }
 
     static func loopProbe(_ file: URL) async {
@@ -3951,6 +3970,9 @@ enum SelfTest {
             ok = ok && good
         }
         ok = captionStyle() && ok
+        let scrubOK = await checkScrubTiming(outDir)
+        log("SCRUB TIMING \(scrubOK ? "OK" : "FAIL")")
+        ok = scrubOK && ok
         ok = await alphaCheck(outDir) && ok
         log(ok ? "SELFTEST OK" : "SELFTEST FAIL")
     }

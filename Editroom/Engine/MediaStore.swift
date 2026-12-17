@@ -323,6 +323,7 @@ final class MediaStore: ObservableObject {
             rt.generator = gen
             makePoster(asset, rt)
             tagURLs[asset.id] = rt.asset.url
+            if rt.sourceColor.isStandard { scrubCache.register(asset.id, url: rt.asset.url, duration: asset.duration) }
             // The background work (all of it reading the file) waits a moment, so the poster and the
             // timeline's frames, which someone is looking at, come first.
             later { [weak self] in
@@ -331,7 +332,6 @@ final class MediaStore: ObservableObject {
                 // Its best moments, as Magic scores them: ready before Magic needs them.
                 AnalysisWarmer.shared.warm(asset.url, kind: asset.kind, song: false)
                 self?.strips.make(asset.id, rt, duration: asset.duration)
-                if rt.sourceColor.isStandard { self?.scrubCache.make(asset.id, url: rt.asset.url, duration: asset.duration) }
             }
         }
         if rt.audioTrack != nil {

@@ -29,7 +29,7 @@ final class SourcePreviewState: ObservableObject {
         if let engine, engine.duration > 0, let still = media.scrubCache.image(asset.id, at: time), let rt = media.runtimes[asset.id] {
             engine.showStill(still, orientation: rt.orientation, time: time)
             drawing = true
-            wanted = nil
+            endFetch()
             current = Current(asset: asset, time: time, image: nil)
             return
         }
@@ -63,35 +63,43 @@ final class SourcePreviewState: ObservableObject {
         }
     }
 
-    private var fetching = false
+    private var fetching: UUID?
     private var wanted: Double?
 
-    private func fetch(_ asset: MediaAsset, media: MediaStore) {
-        guard !fetching, let time = wanted else { return }
+    /// A delayed file decode must never cover a newer cached hover or trim frame.
+    private func endFetch() {
+        fetching = nil
         wanted = nil
-        fetching = true
+    }
+
+    private func fetch(_ asset: MediaAsset, media: MediaStore) {
+        guard fetching == nil, let time = wanted else { return }
+        wanted = nil
+        let request = UUID()
+        fetching = request
         media.viewerFrame(asset: asset.id, time: time, cancelEarlier: false) { [weak self] img in
-            guard let self else { return }
-            self.fetching = false
-            guard self.current?.asset.id == asset.id else { return }
-            self.current?.image = img
-            self.fetch(asset, media: media)
+            guard let self, self.fetching == request else { return }
+            self.fetching = nil
+            guard let active = self.current?.asset else { return }
+            if active.id == asset.id { self.current?.image = img }
+            self.fetch(active, media: media)
         }
     }
 
     /// Just the overlay's time, with no picture of its own: the viewer underneath is showing the frame.
     func label(_ asset: MediaAsset, at time: Double, note: String) {
-        wanted = nil
+        endFetch()
         current = Current(asset: asset, time: time, image: nil, note: note)
     }
 
     /// Shows a frame that has already been fetched.
     func show(_ asset: MediaAsset, at time: Double, image: CGImage) {
+        endFetch()
         current = Current(asset: asset, time: time, image: image)
     }
 
     func clear() {
-        wanted = nil
+        endFetch()
         if drawing {
             drawing = false
             engine?.endStill()
