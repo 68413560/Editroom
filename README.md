@@ -1,4 +1,4 @@
-<p align="left"><img src="docs/icon.png" width="104" alt="Editroom icon"></p>
+<p align="left"><img src="Editroom/Assets.xcassets/AppIcon.appiconset/icon_256x256@1x.png" width="128" alt="Editroom icon"></p>
 
 # Editroom
 
