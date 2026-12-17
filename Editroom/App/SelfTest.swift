@@ -358,6 +358,7 @@ enum SelfTest {
         guard await makeTestClip(url, hlg: false, presentationFrames: frames, value: { _ in 0.5 }),
               let first = await ScrubCache.build(url, duration: 4.5),
               let second = await ScrubCache.build(url, duration: 4.5, page: 1) else { return false }
+        guard await checkHoverOrdering(url) else { return false }
         let boundary = 28.0 / 30
         return first.times.count == 7 && first.index(at: 0) == 0
             && first.index(at: 0.9) == 3 && first.index(at: boundary) == 4
@@ -366,6 +367,51 @@ enum SelfTest {
             && second.times.first.map { $0 <= 4 } == true
             && second.index(at: 4.39) == 0 && second.index(at: 4.4) == 1
             && second.index(at: 4.4, backwards: true) == 0
+    }
+
+    /// Deliver file reads out of order, including one failed decode and an exit
+    /// event from a tile that no longer owns the viewer.
+    private static func checkHoverOrdering(_ url: URL) async -> Bool {
+        final class Reader: FrameGrabber {
+            typealias Reply = @Sendable (CGImage?, CMTime, (any Error)?) -> Void
+            var replies: [Reply] = []
+            func generateCGImageAsynchronously(for requestedTime: CMTime, completionHandler handler: @escaping Reply) {
+                replies.append(handler)
+            }
+            func cancelAllCGImageGeneration() {}
+        }
+        let media = MediaStore(), preview = SourcePreviewState(), reader = Reader()
+        guard let asset = await media.importFile(url), let rt = media.runtimes[asset.id],
+              let image = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        else { return false }
+        media.scrubCache.forget(asset.id)
+        rt.viewerGenerator = reader
+        rt.secondViewerGenerator = reader
+        let a = UUID(), b = UUID()
+        var shown = [Double]()
+        func hover(_ owner: UUID, _ t: Double) {
+            preview.hover(asset, at: t, media: media, owner: owner) { _ in shown.append(t) }
+        }
+        hover(a, 0); hover(a, 2); hover(a, 1)
+        guard reader.replies.count == 3 else { return false }
+        reader.replies[2](image, .zero, nil)
+        reader.replies[1](image, .zero, nil)
+        reader.replies[0](image, .zero, nil)
+        for _ in 0..<20 where shown.isEmpty { try? await Task.sleep(nanoseconds: 2_000_000) }
+        guard shown == [1], preview.current?.time == 1 else { return false }
+        hover(b, 0.2); hover(b, 1.2); hover(b, 2.2)
+        preview.endHover(owner: a)
+        guard reader.replies.count == 5 else { return false }
+        reader.replies[3](nil, .invalid, nil)
+        for _ in 0..<20 where reader.replies.count < 6 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        guard reader.replies.count == 6 else { return false }
+        reader.replies[5](image, .zero, nil)
+        for _ in 0..<20 where shown.count < 2 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        preview.endHover(owner: b)
+        reader.replies[4](image, .zero, nil)
+        await Task.yield()
+        return shown == [1, 2.2] && preview.current == nil
     }
 
     static func loopProbe(_ file: URL) async {

@@ -104,11 +104,11 @@ final class ScrubCache {
         }
     }
 
-    private func locate(_ id: UUID, time: Double, backwards: Bool) -> (Page, Double)? {
+    private func locate(_ id: UUID, time: Double, backwards: Bool, prefetch: Bool = true) -> (Page, Double)? {
         guard let source = sources[id], time.isFinite else { return nil }
         let t = min(max(0, source.duration - 1e-6), max(0, time + (backwards ? -1e-6 : 1e-6)))
         let page = Page(asset: id, number: Int(t / Self.span))
-        if recent.last != page {
+        if prefetch && recent.last != page {
             request(Page(asset: id, number: page.number + 1), urgent: true)
             request(Page(asset: id, number: page.number - 1), urgent: true)
             request(page, urgent: true)
@@ -117,8 +117,8 @@ final class ScrubCache {
         return (page, t)
     }
 
-    private func lookup(_ id: UUID, time: Double, backwards: Bool) -> (Page, Store, Int)? {
-        guard let (page, t) = locate(id, time: time, backwards: backwards),
+    private func lookup(_ id: UUID, time: Double, backwards: Bool, prefetch: Bool = true) -> (Page, Store, Int)? {
+        guard let (page, t) = locate(id, time: time, backwards: backwards, prefetch: prefetch),
               let store = pages[page], let start = store.times.first, start <= t else { return nil }
         touch(page)
         return (page, store, store.index(at: time, backwards: backwards))
@@ -130,8 +130,8 @@ final class ScrubCache {
         return store.times[i]
     }
 
-    func image(_ id: UUID, at time: Double, backwards: Bool = false) -> CIImage? {
-        guard let (page, store, i) = lookup(id, time: time, backwards: backwards) else { return nil }
+    func image(_ id: UUID, at time: Double, backwards: Bool = false, prefetch: Bool = true) -> CIImage? {
+        guard let (page, store, i) = lookup(id, time: time, backwards: backwards, prefetch: prefetch) else { return nil }
         if let last = lastImage, last.page == page, last.index == i { return last.image }
         guard let img = CIImage(data: store.data.subdata(in: store.ranges[i]), options: [.colorSpace: NSNull()]) else { return nil }
         lastImage = (page, i, img)

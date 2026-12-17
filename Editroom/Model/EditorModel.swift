@@ -216,7 +216,6 @@ final class EditorModel: ObservableObject {
         isBackground = background
         let args = CommandLine.arguments
         needsRestore = atLaunch && !args.contains("--selftest") && !args.contains("--open")
-        defer { sourcePreview.engine = engine }
         engine.onEnded = { [weak self] in
             guard let self else { return }
             if self.loop, self.project.duration > 0 {
@@ -436,16 +435,23 @@ final class EditorModel: ObservableObject {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     ThemeStore.shared.theme = theme
                 }
-                // `--scrub-test` (testing): how long a hover-scrub frame takes once the strips are made.
-                if args.contains("--scrub-test") {
-                    try? await Task.sleep(nanoseconds: 12_000_000_000)
-                    for a in self.project.assets where a.kind == .video {
-                        var hits = 0
-                        let t0 = CACurrentMediaTime()
-                        for i in 0...100 where self.media.instantFrame(asset: a, at: Double(i) / 100) != nil { hits += 1 }
-                        let ms = (CACurrentMediaTime() - t0) * 1000 / 101
-                        FileHandle.standardError.write("SCRUB \(a.name) \(hits)/101 frames ready, \(String(format: "%.2f", ms)) ms each\n".data(using: .utf8)!)
+                // Exercise the same preview requests as a fast pass across a media tile.
+                if args.contains("--hover-test"), let asset = self.project.assets.first(where: { $0.kind == .video }) {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    let owner = UUID(), preview = self.sourcePreview
+                    var frames = 0, mismatches = 0, target = 0.0
+                    for i in 0..<120 {
+                        target = asset.duration * Double(i < 60 ? i : 120 - i) / 61
+                        preview.hover(asset, at: target, media: self.media, owner: owner) { [weak preview] image in
+                            frames += 1
+                            if preview?.current?.image !== image { mismatches += 1 }
+                        }
+                        try? await Task.sleep(nanoseconds: 16_000_000)
                     }
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    let landed = preview.current?.time == target
+                    preview.endHover(owner: owner)
+                    FileHandle.standardError.write(Data("HOVER frames=\(frames) mismatches=\(mismatches) landed=\(landed)\n".utf8))
                 }
                 // `--media-menu header|empty` (testing): right-click the Media panel's header or the space under its list.
                 if let k = args.firstIndex(of: "--media-menu"), args.count > k + 1,
@@ -1290,11 +1296,11 @@ final class EditorModel: ObservableObject {
             if skimTime != nil {
                 skimTime = nil
                 settleWork?.cancel()
-                engine.endScrubFrames()
-                if !isPlaying { engine.seek(to: playhead) }
+                if !isPlaying { engine.returnFromSkim(to: playhead, cache: media.scrubCache) }
             }
             return
         }
+        sourcePreview.endHover()
         guard skimming, !isPlaying, project.duration > 0 else { return }
         let time = min(max(0, project.snapFrame(t)), project.duration)
         guard time != skimTime else { return }

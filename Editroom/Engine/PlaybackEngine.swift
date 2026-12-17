@@ -1009,6 +1009,7 @@ final class PlaybackEngine {
             // playhead — never flash a stale frame from an earlier clip during live playback.
             if let back = lastPlayerFrame, !isPlaying || abs(lastPlayerFrameTime - currentTime) < 0.15 {
                 lastFrame = back
+                shownTime = lastPlayerFrameTime
                 return back
             }
         }
@@ -1126,6 +1127,22 @@ final class PlaybackEngine {
     func prepareScrub(at time: Double, cache: ScrubCache) {
         guard let instruction, duration > 0 else { return }
         cache.prioritize(instruction, at: clamp(time))
+    }
+
+    /// A cached skim can leave AVPlayer parked at the playhead. Seeking to
+    /// that same position doesn't guarantee the output will vend another buffer.
+    func returnFromSkim(to time: Double, cache: ScrubCache) {
+        endScrubFrames()
+        let t = clamp(time)
+        if !isSeeking, lastPlayerFrame != nil, abs(lastPlayerFrameTime - t) <= frameTolerance,
+           abs(player.currentTime().seconds - t) <= frameTolerance {
+            setPausedTime(t)
+            restorePlayerFrame = true
+        } else if showScrubFrame(at: t, cache: cache) {
+            settleAfterScrub(to: t)
+        } else {
+            seek(to: t)
+        }
     }
 
     /// Shows the frame at `t` composited from made-ahead frames, if every video layer showing then has
