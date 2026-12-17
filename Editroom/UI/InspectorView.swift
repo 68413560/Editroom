@@ -1568,7 +1568,7 @@ private struct InspectorSection<Content: View>: View {
     @State private var collapsed: Bool
     private let key: String
     @State private var hovering = false
-    /// The pointer is over the section (its header or what's in it): its ⋯ shows.
+    /// Show the header actions while the pointer is anywhere over the section.
     @State private var inside = false
 
     init(_ title: String, action: (String, () -> Void)? = nil, menu: SectionMenu? = nil, collapsedByDefault: Bool = false,
@@ -1618,9 +1618,10 @@ private struct InspectorSection<Content: View>: View {
                 }
                 if let menu, !menu.isEmpty {
                     if accessory == nil { Spacer(minLength: 0) }
-                    SectionMenuButton(title: title, menu: menu)
-                        // Only while the pointer's over the section, so the headers stay quiet (its place is kept).
+                    SectionActions(title: title, menu: menu)
+                        // Reserve both positions even while hidden.
                         .opacity(inside ? 1 : 0)
+                        .allowsHitTesting(inside)
                         .animation(.easeOut(duration: 0.12), value: inside)
                 } else if let action, !collapsed {
                     TextLink(title: action.0, action: action.1)
@@ -1646,13 +1647,37 @@ private struct InspectorSection<Content: View>: View {
     }
 }
 
-/// ⋯ at the right of a section's title: Copy, Paste, Reset, Remove Effect.
-private struct SectionMenuButton: View {
+/// The trash button and Remove Effect in the menu share the same undoable edit.
+private struct SectionActions: View {
     let title: String
     let menu: SectionMenu
     @State private var hovering = false
+    @State private var hoveringTrash = false
 
     var body: some View {
+        HStack(spacing: 6) {
+            if menu.remove != nil {
+                Button(action: removeEffect) {
+                    Glyph(symbol: "trash", size: 12)
+                        .foregroundStyle(hoveringTrash ? Theme.textDim : Theme.textFaint)
+                        .frame(width: 18, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveringTrash = $0 }
+                .accessibilityLabel("Remove \(title)")
+                .help("Remove \(title)")
+            }
+            options
+        }
+    }
+
+    private func removeEffect() {
+        InspectorSectionState.discardFocus()
+        menu.remove?()
+    }
+
+    private var options: some View {
         Menu {
             if menu.copyable {
                 Button("Copy \(title)") { menu.copy?() }.disabled(menu.copy == nil)
@@ -1660,7 +1685,7 @@ private struct SectionMenuButton: View {
                 if menu.resettable || menu.remove != nil { Divider() }
             }
             if menu.resettable { Button("Reset") { InspectorSectionState.discardFocus(); menu.reset?() }.disabled(menu.reset == nil) }
-            if let remove = menu.remove { Button("Remove Effect") { InspectorSectionState.discardFocus(); remove() } }
+            if menu.remove != nil { Button("Remove Effect", action: removeEffect) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 11, weight: .bold))
