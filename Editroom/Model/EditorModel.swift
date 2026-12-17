@@ -211,11 +211,11 @@ final class EditorModel: ObservableObject {
     private(set) var needsRestore: Bool
     private var rebuildOnWake = false
 
-    init(slot: String = "", background: Bool = false) {
+    init(slot: String = "", background: Bool = false, atLaunch: Bool = false) {
         self.slot = slot
         isBackground = background
         let args = CommandLine.arguments
-        needsRestore = !args.contains("--selftest") && !args.contains("--open")
+        needsRestore = atLaunch && !args.contains("--selftest") && !args.contains("--open")
         defer { sourcePreview.engine = engine }
         engine.onEnded = { [weak self] in
             guard let self else { return }
@@ -262,8 +262,9 @@ final class EditorModel: ObservableObject {
         Task {
             await BaseVideo.load()
             self.setNeedsRebuild()
+            // New tabs start blank. Only the initial workspace handles launch arguments and restoration.
+            guard atLaunch else { return }
             // `--open <project.room>` loads a project at launch.
-            let args = CommandLine.arguments
             if let i = args.firstIndex(of: "--open"), args.count > i + 1 {
                 self.open(url: URL(fileURLWithPath: args[i + 1]))
                 if let j = args.firstIndex(of: "--seek"), args.count > j + 1, let t = Double(args[j + 1]) {
@@ -689,7 +690,9 @@ final class EditorModel: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Test launches (`--open`, `--selftest`) keep theirs apart, so they never touch a real tab's.
         let args = CommandLine.arguments
-        if args.contains("--open") || args.contains("--selftest") { return dir.appendingPathComponent("Untitled (test).room") }
+        if args.contains("--open") || args.contains("--selftest") {
+            return dir.appendingPathComponent(slot.isEmpty ? "Untitled (test).room" : "Untitled (test) \(slot).room")
+        }
         return dir.appendingPathComponent(slot.isEmpty ? "Untitled.room" : "Untitled \(slot).room")
     }
 
@@ -708,8 +711,8 @@ final class EditorModel: ObservableObject {
     /// The tab is closed for good: what it kept for next time goes.
     func forgetSlot() {
         try? FileManager.default.removeItem(at: recoveryURL)
-        UserDefaults.standard.removeObject(forKey: slotKey("lastSession"))
-        UserDefaults.standard.removeObject(forKey: slotKey("recoveryFor"))
+        lastSession = nil
+        recoveryFor = nil
         autosaveTimer?.invalidate()
         autosaveTimer = nil
     }

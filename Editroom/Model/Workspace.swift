@@ -24,7 +24,7 @@ final class Workspace: ObservableObject {
         var slots = persists ? (UserDefaults.standard.stringArray(forKey: Self.tabsKey) ?? [""]) : [""]
         if slots.isEmpty { slots = [""] }
         let front = slots.firstIndex(of: UserDefaults.standard.string(forKey: Self.activeKey) ?? "") ?? 0
-        let models = slots.enumerated().map { EditorModel(slot: $0.element, background: $0.offset != front) }
+        let models = slots.enumerated().map { EditorModel(slot: $0.element, background: $0.offset != front, atLaunch: true) }
         tabs = models
         active = models[front]
         watchActive()
