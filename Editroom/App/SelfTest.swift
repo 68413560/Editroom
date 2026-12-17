@@ -90,6 +90,79 @@ enum SelfTest {
         }
     }
 
+    /// Pasting a section works even when no controls for it are visible yet.
+    private static func checkInspectorPaste() -> Bool {
+        var p = Project()
+        p.videoTracks[1].locked = true
+        let v = p.videoTracks[0].id
+        var source = Clip(trackID: v, kind: .video, start: 0, duration: 2)
+        source.grain = FilmGrain(amount: 73, size: 22, roughness: 16, chroma: 42)
+        source.grade = ColorGrade()
+        source.grade?.exposure = 0.65
+        source.hueSaturation = HueSaturation()
+        var plain = Clip(trackID: v, kind: .image, start: 2, duration: 2)
+        plain.levels = LevelsAdjust()
+        var existing = Clip(trackID: v, kind: .video, start: 4, duration: 2)
+        existing.grain = FilmGrain(on: false)
+        let solid = Clip(trackID: v, kind: .solid, start: 6, duration: 2)
+        let title = Clip(trackID: v, kind: .text, start: 8, duration: 2)
+        let locked = Clip(trackID: p.videoTracks[1].id, kind: .video, start: 0, duration: 2)
+        let audio = Clip(trackID: p.audioTracks[0].id, kind: .audio, start: 0, duration: 2)
+        p.clips = [source, plain, existing, solid, title, locked, audio]
+        let m = EditorModel()
+        m.load(p, url: nil)
+        m.selection = [plain.id]
+        guard m.pasteableSection == nil else { return false }
+        m.copySection(.grain, from: source)
+        guard m.pasteableSection == .grain else { return false }
+        m.pasteSection(.grain)
+        guard m.project.clip(plain.id)?.grain == source.grain, m.project.clip(plain.id)?.grade == nil else { return false }
+        m.undo()
+        m.copySection(.grade, from: source)
+        m.selection = [title.id, locked.id, audio.id]
+        guard m.pasteableSection == nil else { return false }
+        m.selection = [plain.id, existing.id, solid.id, title.id, locked.id, audio.id]
+        guard m.pasteableSection == .grade, !m.hasSectionCopy(.grain) else { return false }
+        // Copy Grain after Grade. A stale Paste Grade command must do nothing.
+        m.copySection(.grain, from: source)
+        guard m.pasteableSection == .grain, !m.canPasteGrade else { return false }
+        m.pasteGrade()
+        guard m.project.clips == p.clips else { return false }
+        m.pasteSection(.grain)
+        guard [plain, existing, solid].allSatisfy({ m.project.clip($0.id)?.grain == source.grain }),
+              [title, locked, audio].allSatisfy({ m.project.clip($0.id) == $0 }) else { return false }
+        m.undo()
+        guard m.project.clips == p.clips else { return false }
+        m.selection = [plain.id, existing.id, solid.id]
+        m.copySection(.grade, from: source)
+        m.pasteGrade()
+        guard m.project.clip(plain.id)?.grade == source.grade, m.project.clip(existing.id)?.grade == source.grade,
+              m.project.clip(plain.id)?.hueSaturation == nil, m.project.clip(plain.id)?.levels == plain.levels,
+              m.project.clip(solid.id)?.grade == nil else { return false }
+        m.selection = [source.id]
+        m.copyGrade()
+        m.selection = [plain.id]
+        guard m.canPasteGrade, m.pasteableSection == .grade else { return false }
+        m.pasteSection(.grade)
+        guard m.project.clip(plain.id)?.levels == nil, m.project.clip(plain.id)?.hueSaturation == source.hueSaturation else { return false }
+        m.selection = [source.id]
+        m.copyProperties()
+        m.selection = [plain.id]
+        guard m.canPasteProperties, m.pasteableSection == nil, !m.canPasteGrade else { return false }
+        m.pasteProperties()
+        guard m.project.clip(plain.id)?.grain == source.grain, m.project.clip(plain.id)?.grade == source.grade else { return false }
+        m.undo()
+        var sound = audio
+        sound.eq = Equalizer(-1, 2, 4)
+        m.copySection(.equalizer, from: sound)
+        guard !m.canPasteProperties, m.pasteableSection == nil else { return false }
+        m.pasteProperties()
+        guard m.project.clip(plain.id)?.grain == nil else { return false }
+        m.selection = [plain.id, audio.id]
+        m.pasteSection(.equalizer)
+        return m.project.clip(audio.id)?.eq == sound.eq && m.project.clip(plain.id)?.eq == nil
+    }
+
     @MainActor
     private static func checkMultiReverse() -> Bool {
         var p = Project()
@@ -2758,6 +2831,9 @@ enum SelfTest {
             log("FILM PRINT \(good ? "OK" : "FAIL") worst=\(String(format: "%.4f", worst))")
             ok = ok && good
         }
+        let inspectorPaste = checkInspectorPaste()
+        log("INSPECTOR PASTE \(inspectorPaste ? "OK" : "FAIL")")
+        ok = ok && inspectorPaste
         // Copy and paste grade: the whole grade goes onto every selected video or photo (not sound, titles or solids), and
         // one undo puts them all back.
         do {
