@@ -2551,6 +2551,21 @@ enum SelfTest {
         let multiReverse = checkMultiReverse()
         log("MULTI REVERSE \(multiReverse ? "OK" : "FAIL")")
         ok = ok && multiReverse
+        // Unequal tab widths, including the original tab whose slot is the empty string.
+        do {
+            let frames = ["": CGRect(x: 0, y: 0, width: 60, height: 28),
+                          "b": CGRect(x: 62, y: 0, width: 160, height: 28),
+                          "c": CGRect(x: 224, y: 0, width: 80, height: 28)]
+            let short = TabStrip.TabDrag(source: "", dx: 80, frames: frames)
+            let one = TabStrip.TabDrag(source: "", dx: 84, frames: frames)
+            let right = TabStrip.TabDrag(source: "", dx: 500, frames: frames)
+            let left = TabStrip.TabDrag(source: "c", dx: -500, frames: frames)
+            let pass = short?.target == "" && one?.target == "b" && one?.offsets["c"] == nil
+                && right?.target == "c" && right?.offsets == ["": 244, "b": -62, "c": -62]
+                && left?.target == "" && left?.offsets == ["": 82, "b": 82, "c": -224]
+            log("TAB REORDER \(pass ? "OK" : "FAIL")")
+            ok = ok && pass
+        }
         // Pasting into another project (another tab): the media comes too, once, linked to the same file; media it
         // already has (the same file) is used, not added again; clips keep their tracks by place (V3 stays V3, made there if need be).
         do {

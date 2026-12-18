@@ -142,7 +142,7 @@ private struct EditorToolbar: NSViewRepresentable {
         func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                      willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
             let item = NSToolbarItem(itemIdentifier: id)
-            let row = NSHostingView(rootView: EditorToolbarRow(workspace: workspace))
+            let row = ToolbarHost(rootView: EditorToolbarRow(workspace: workspace))
             row.sizingOptions = []
             NSLayoutConstraint.activate([
                 row.widthAnchor.constraint(greaterThanOrEqualToConstant: 560),
@@ -155,6 +155,13 @@ private struct EditorToolbar: NSViewRepresentable {
             return item
         }
     }
+}
+
+/// Let SwiftUI handle presses on the tabs even when the window is in the background.
+/// Otherwise AppKit can take the mouse down for a title-bar drag before the tab sees it.
+private final class ToolbarHost: NSHostingView<EditorToolbarRow> {
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 private struct EditorToolbarRow: View {
@@ -179,8 +186,23 @@ private struct EditorToolbarRow: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.trailing, 8)
+        .frame(maxHeight: .infinity)
+        .background(ToolbarDragArea())
         .id(themes.look)
         .environment(\.colorScheme, Theme.scheme)
+    }
+}
+
+/// The toolbar item spans the window. Pass only the space between its controls to AppKit.
+private struct ToolbarDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
+
+    final class DragView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
     }
 }
 
