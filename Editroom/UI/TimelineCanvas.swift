@@ -793,7 +793,7 @@ final class TimelineCanvas: NSView {
         // A trim showed its edge's frame in the viewer: back to the edit.
         if case .trim = finished {
             lastTrimPreview = nil
-            model.sourcePreview.clear()
+            model.sourcePreview.endTrim(playing: model.isPlaying)
             model.engine.endStill()
         }
         switch finished {

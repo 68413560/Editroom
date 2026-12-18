@@ -942,9 +942,7 @@ final class PlaybackEngine {
     func pullFrame() -> CVPixelBuffer? {
         if let at = swapAt, CACurrentMediaTime() >= at { swapToSpare() }
         if stillShowing {
-            // ALWAYS drain the live player on every display tick — even when `scrubReady` also has a new
-            // trim still to show — so `AVPlayerItemVideoOutput` stays hot and `lastPlayerFrame` tracks the
-            // live playhead (never staying stale on an earlier clip when the trim handle is released).
+            // Keep decoding under the trim preview so the live output is ready on release.
             if let output = videoOutput, take(from: output, display: false) != nil {
                 lastTaken = CACurrentMediaTime()
                 retire()
@@ -1000,14 +998,9 @@ final class PlaybackEngine {
         }
         if restorePlayerFrame {
             restorePlayerFrame = false
-            if isPlaying, let output = videoOutput, let live = take(from: output) {
-                lastTaken = CACurrentMediaTime()
-                retire()
-                return live
-            }
-            // Only fall back to `lastPlayerFrame` when paused or when it is genuinely fresh at the current
-            // playhead — never flash a stale frame from an earlier clip during live playback.
-            if let back = lastPlayerFrame, !isPlaying || abs(lastPlayerFrameTime - currentTime) < 0.15 {
+            // Only a parked player may need its old buffer back. During playback even
+            // a recent frame can belong to the clip on the other side of a cut.
+            if !isPlaying, let back = lastPlayerFrame {
                 lastFrame = back
                 shownTime = lastPlayerFrameTime
                 return back
@@ -1211,8 +1204,7 @@ final class PlaybackEngine {
         drawScrubFrame()
     }
 
-    /// A still went up (a trim's edge): when it ends, the player's last frame comes back, since
-    /// nothing may have changed to make it draw a new one.
+    /// A trim's edge is covering the timeline picture.
     private var stillShowing = false
     /// A scrub frame (timeline scrub or live keyframe/curve drag) is currently owning the viewer until
     /// `endScrubFrames()` hands back to `AVPlayer`, preventing late seek frames from flickering over it.
@@ -1234,9 +1226,9 @@ final class PlaybackEngine {
         guard stillShowing else { return }
         stillShowing = false
         endScrubFrames()
-        // Immediately return to the live (or paused) player frame on the very next display tick —
-        // `lastPlayerFrame` was kept fresh throughout `stillShowing`, so there is zero lag and no stale flash.
-        restorePlayerFrame = true
+        // While playing, leave the edge up until pullFrame gets the next live picture.
+        // A paused player may never vend another buffer at the same time.
+        restorePlayerFrame = !isPlaying
     }
 
     func endScrubFrames() {
