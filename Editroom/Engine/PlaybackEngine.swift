@@ -1177,7 +1177,7 @@ final class PlaybackEngine {
     /// Render the current edit without moving the player or changing its playback clock.
     private func queueCachedFrame(at t: Double, cache: ScrubCache) -> Bool {
         guard let instruction, duration > 0 else { return false }
-        let at = clamp(t) + 1e-4
+        let at = clamp(t) + RenderLayer.cutTolerance
         var pictures: [Int: CIImage] = [:]
         for (i, layer) in instruction.layers.enumerated() where at >= layer.start && at < layer.end {
             switch layer.source {
@@ -1197,7 +1197,7 @@ final class PlaybackEngine {
     /// from the files. False when they aren't all there (another frame, or a layer added).
     private func redrawShown(at t: Double) -> Bool {
         guard let instruction, let last = TimelineCompositor.lastPictures else { return false }
-        let at = clamp(t) + 1e-4
+        let at = clamp(t) + RenderLayer.cutTolerance
         // The frame showing at the playhead starts at or before it, less than a frame earlier.
         guard last.time <= at + 1e-3, at - last.time < 1 / fps else { return false }
         var pictures: [Int: CIImage] = [:]
