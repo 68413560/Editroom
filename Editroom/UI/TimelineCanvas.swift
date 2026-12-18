@@ -790,12 +790,6 @@ final class TimelineCanvas: NSView {
         stopAutoscroll()
         let finished = drag
         drag = .none
-        // A trim showed its edge's frame in the viewer: back to the edit.
-        if case .trim = finished {
-            lastTrimPreview = nil
-            model.sourcePreview.endTrim(playing: model.isPlaying)
-            model.engine.endStill()
-        }
         switch finished {
         case .scrub(moved: true):
             scrub(to: convert(event.locationInWindow, from: nil), exact: true)
@@ -820,6 +814,13 @@ final class TimelineCanvas: NSView {
                     proj.materializeTokens()
                     proj.resolveOverlaps(keeping: Set(moved.keys))
                 }
+            }
+            if case .trim = finished {
+                lastTrimPreview = nil
+                // Commit the new clip positions before letting the viewer leave the edge.
+                if model.isPlaying, !moved.isEmpty { model.flushRebuild() }
+                model.sourcePreview.endTrim(playing: model.isPlaying)
+                model.engine.endTrim(cache: model.media.scrubCache)
             }
         case .marker(let id, _, let moved):
             scrubReadout = nil

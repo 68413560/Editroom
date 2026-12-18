@@ -731,7 +731,8 @@ final class PlaybackEngine {
         awaitingAudioStart = false
         scheduledStart = nil
         let handover = handingOff
-        handingOff = false
+        let trimmed = trimHandoffCache != nil
+        endHandoff()
         if !handover { wrapped = true }
         let old = player, oldOutput = videoOutput, oldSignature = signature
         isSeeking = false
@@ -739,10 +740,15 @@ final class PlaybackEngine {
         player = spare
         videoOutput = spareOutput
         if handover {
-            // The old edit plays on until the new one's first picture is out, which can take a few frames
-            // after it starts: shown meanwhile, rather than the picture standing still. It's no use to loop with.
             retire()
-            retiring = (old, oldOutput, CACurrentMediaTime() + 0.4)
+            if trimmed {
+                // Never fall back to the pre-trim clip while the first frame decodes.
+                old.pause()
+                old.replaceCurrentItem(with: nil)
+            } else {
+                // For other edits, keep the picture moving until the new player delivers a frame.
+                retiring = (old, oldOutput, CACurrentMediaTime() + 0.4)
+            }
             spare = AVPlayer()
             configure(spare)
             spareOutput = nil
@@ -771,6 +777,18 @@ final class PlaybackEngine {
 
     /// The spare holds a new edit, getting ready to take over from the player (see `handOff`).
     private var handingOff = false
+    /// After a trim the old edit can have a different clip at the very same time.
+    /// Use the new edit's cached pictures while its player gets ready.
+    private var trimHandoffCache: ScrubCache?
+
+    private func endHandoff() {
+        handingOff = false
+        guard trimHandoffCache != nil else { return }
+        trimHandoffCache = nil
+        // Drop late renders from this edit without cancelling a subsequent drag.
+        if !stillShowing { endScrubFrames() }
+    }
+
     /// How long the last hand-over's seek and decode took, to judge how far ahead the next one starts.
     private var handoffPrep = 0.06
 
@@ -869,7 +887,7 @@ final class PlaybackEngine {
     private func settleHandoff() {
         guard handingOff, let item = spare.currentItem, let output = spareOutput, let sig = spareSignature else { return }
         let t = player.currentTime().seconds
-        handingOff = false
+        endHandoff()
         priming += 1
         swapAt = nil
         spare.pause()
@@ -882,7 +900,7 @@ final class PlaybackEngine {
     /// The edit waiting to take over is out of date: it's dropped, and the player carries on as it was.
     private func abandonHandoff() {
         guard handingOff else { return }
-        handingOff = false
+        endHandoff()
         swapAt = nil
         dropSpare()
     }
@@ -990,12 +1008,17 @@ final class PlaybackEngine {
             }
             return nil
         }
+        if let cache = trimHandoffCache, !scrubBusy {
+            _ = queueCachedFrame(at: currentTime, cache: cache)
+        }
         if let ready = scrubReady {
             scrubReady = nil
             lastFrame = ready.buffer
             shownTime = ready.time
             return ready.buffer
         }
+        // No cached frame yet: hold the preview instead of showing the pre-trim edit.
+        if trimHandoffCache != nil { return nil }
         if restorePlayerFrame {
             restorePlayerFrame = false
             // Only a parked player may need its old buffer back. During playback even
@@ -1141,7 +1164,19 @@ final class PlaybackEngine {
     /// Shows the frame at `t` composited from made-ahead frames, if every video layer showing then has
     /// them. False when it can't (the player's seek has to do).
     func showScrubFrame(at t: Double, cache: ScrubCache) -> Bool {
-        guard let instruction, duration > 0, !isPlaying else { return false }
+        guard !isPlaying, queueCachedFrame(at: t, cache: cache) else { return false }
+        restorePlayerFrame = false
+        scrubActive = true
+        releaseScrubOnSeek = false
+        // The picture belongs here now: a seek still landing somewhere else (the one a pause makes) goes on to here
+        // when it lands, and its frame from the old place is kept off the viewer (see `take`).
+        targetTime = clamp(t)
+        return true
+    }
+
+    /// Render the current edit without moving the player or changing its playback clock.
+    private func queueCachedFrame(at t: Double, cache: ScrubCache) -> Bool {
+        guard let instruction, duration > 0 else { return false }
         let at = clamp(t) + 1e-4
         var pictures: [Int: CIImage] = [:]
         for (i, layer) in instruction.layers.enumerated() where at >= layer.start && at < layer.end {
@@ -1153,14 +1188,8 @@ final class PlaybackEngine {
             default: continue
             }
         }
-        restorePlayerFrame = false
-        scrubActive = true
-        releaseScrubOnSeek = false
         scrubNext = (at, pictures, nil)
         drawScrubFrame()
-        // The picture belongs here now: a seek still landing somewhere else (the one a pause makes) goes on to here
-        // when it lands, and its frame from the old place is kept off the viewer (see `take`).
-        targetTime = clamp(t)
         return true
     }
 
@@ -1222,13 +1251,16 @@ final class PlaybackEngine {
         seek(to: time)
     }
 
-    func endStill() {
-        guard stillShowing else { return }
+    func endTrim(cache: ScrubCache) {
+        let hadStill = stillShowing
+        guard hadStill || handingOff else { return }
         stillShowing = false
         endScrubFrames()
-        // While playing, leave the edge up until pullFrame gets the next live picture.
-        // A paused player may never vend another buffer at the same time.
-        restorePlayerFrame = !isPlaying
+        restorePlayerFrame = hadStill && !isPlaying
+        if handingOff {
+            trimHandoffCache = cache
+            _ = queueCachedFrame(at: currentTime, cache: cache)
+        }
     }
 
     func endScrubFrames() {
